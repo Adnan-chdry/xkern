@@ -1,8 +1,12 @@
 #include <xkern/libkern/libkern/klibc.h>
+#include "printf.h"
 
 void console_log(const char *log)
 {
-    klibc.printf("sysrc: %s\n",log);
+    /* Only sysrc's own log lines get the grey takeover style. */
+    console_sysrc_style(1);
+    klibc.printf("com.sysrc.oarc: %s\n", log ? log : "");
+    console_sysrc_style(0);
 }
 
 int console_ret(const int num)

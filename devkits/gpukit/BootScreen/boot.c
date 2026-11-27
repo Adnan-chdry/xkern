@@ -16,6 +16,8 @@
 #include "multiboot.h"
 #include "IOGraphicsFamily/fb.h"
 #include "lvgl.h"
+#include "gpukit/lv_app_console.h"
+#include "printf.h"
 #include "litter.h"
 
 /* ===================================================================== */
@@ -77,12 +79,15 @@ static void early_fb_init(struct multiboot_info *mbi)
  */
 static lv_obj_t *g_console0;
 static lv_obj_t *g_console1;
+static lv_obj_t *g_screens[4];
+static u32 g_active_screen;
 
 void switch_console(void)
 {
     if (!g_console1)
         return;   /* plymouth disabled — klog already on the active screen */
     lv_scr_load(g_console1);
+    g_active_screen = 1;
     lv_obj_clean(g_console0);
     klog("boot", "console0 shifted to console1 (splash dismissed)");
 }
@@ -92,20 +97,65 @@ void restore_console0(void)
     if (!g_console0)
         return;   /* plymouth disabled — nothing to restore */
     lv_scr_load(g_console0);
+    g_active_screen = 0;
+}
+
+/* ctrl+<0-3> entry point.  Screens: 0 splash, 1 kernel logs, 2 apps/shell,
+ * 3 spare.  Each screen owns its own label/buffer, so switching never mixes
+ * log output with interactive app output. */
+void console_switch_screen(u32 screen)
+{
+    if (screen >= 4 || !g_screens[screen])
+        return;
+    lv_scr_load(g_screens[screen]);
+    g_active_screen = screen;
+    klog("console", "screen %u active", screen);
+}
+
+u32 console_current_screen(void)
+{
+    return g_active_screen;
+}
+
+/* Called by sysrc (PID 1) when it takes over boot.  Only console_log()
+ * lines are grey from this point on; other logs and the app console keep
+ * their normal styling. */
+void console_set_sysrc_theme(void)
+{
+    console_enable_sysrc_style();
 }
 
 static void create_console1(void)
 {
     /* save the splash screen */
     g_console0 = lv_scr_act();
+    g_screens[0] = g_console0;
 
     /* create console1 (blank black screen) */
     g_console1 = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(g_console1, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(g_console1, LV_OPA_COVER, 0);
+    g_screens[1] = g_console1;
 
     /* temporarily load console1 so lv_console_start() builds on it */
     lv_scr_load(g_console1);
+    g_active_screen = 1;
+}
+
+static void create_app_screens(u32 width, u32 height)
+{
+    /* screen 2: XC apps + shell; screen 3: spare console */
+    g_screens[2] = lv_obj_create(NULL);
+    g_screens[3] = lv_obj_create(NULL);
+    for (u32 i = 2; i < 4; i++) {
+        lv_obj_set_style_bg_color(g_screens[i], lv_color_hex(0x000000), 0);
+        lv_obj_set_style_bg_opa(g_screens[i], LV_OPA_COVER, 0);
+    }
+    lv_app_console_start(g_screens[2], width, height);
+
+    /* lv_console_start() still needs to build its label on screen 1 */
+    lv_scr_load(g_console1);
+    g_active_screen = 1;
 }
 
 /* ===================================================================== */
@@ -160,7 +210,8 @@ void boot_run(u64 mbi_phys)
          * label on console1 instead of console0.
          */
         create_console1();
-        klog("boot", "splash, console1 ready, handing off to kernel_main");
+        create_app_screens(mbi.framebuffer_width, mbi.framebuffer_height);
+        klog("boot", "splash, consoles 1-3 ready, handing off to kernel_main");
     } else {
         klog("boot", "plymouth disabled — kernel text renders directly");
     }

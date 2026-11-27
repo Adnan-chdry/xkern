@@ -17,6 +17,13 @@ void switch_console(void);
 /* Temporarily restore console0 (splash) after lv_console built on console1. */
 void restore_console0(void);
 
+/* ctrl+<0-3>: 0 splash, 1 kernel logs, 2 apps/shell, 3 spare. */
+void console_switch_screen(u32 screen);
+u32  console_current_screen(void);
+
+/* Grey-on-black theme applied when sysrc starts. */
+void console_set_sysrc_theme(void);
+
 /* Current phase: 0 = splash, 1 = running, 2 = done. */
 int  boot_phase(void);
 

@@ -6,7 +6,12 @@
 #include "pic.h"
 #include "idt.h"
 #include "klog.h"
+#include "klibc.h"
 #include "pit.h"
+#include "serial.h"
+#include "boot.h"
+#include "gpukit/lv_app_console.h"
+#include <kernel.config>
 
 #define ATKBD_TIMEOUT_MS 10000
 
@@ -19,26 +24,43 @@ static volatile char g_kbd_buf[KBD_BUF_SIZE];
 static volatile u32 g_kbd_head;
 static volatile u32 g_kbd_tail;
 
-static const u8 scancode_set1[] = {
-    0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 0, 0,
-    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 0, 0,
-    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\',
-    'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0, 0,
-    0, 0, 0, ' ', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '-', 0, '+', 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, '*', 0, 0, 0, 0, 0, 0, 0, 0,
+/* IBM set 1, indexed directly by the make code. */
+static const u8 scancode_set1[128] = {
+    /* 0x00 */ 0,  0,  '1', '2', '3', '4', '5', '6',
+    /* 0x08 */ '7', '8', '9', '0', '-', '=', 0,   0,
+    /* 0x10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i',
+    /* 0x18 */ 'o', 'p', '[', ']', 0,   0,   'a', 's',
+    /* 0x20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';',
+    /* 0x28 */ '\'', '`', 0,  '\\', 'z', 'x', 'c', 'v',
+    /* 0x30 */ 'b', 'n', 'm', ',', '.', '/', 0,   0,
+    /* 0x38 */ 0,   ' ', 0,  0,   0,   0,   0,   0,
+    /* 0x40 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x48 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x50 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x58 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x60 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x68 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x70 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x78 */ 0,   0,  0,  0,   0,   0,   0,   0,
 };
 
-static const u8 scancode_set1_shift[] = {
-    0, 0, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', 0, 0,
-    'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', 0, 0,
-    'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|',
-    'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0, 0,
-    0, 0, 0, ' ', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '-', 0, '+', 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, '*', 0, 0, 0, 0, 0, 0, 0, 0,
+static const u8 scancode_set1_shift[128] = {
+    /* 0x00 */ 0,   0,  '!', '@', '#', '$', '%', '^',
+    /* 0x08 */ '&', '*', '(', ')', '_', '+', 0,   0,
+    /* 0x10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I',
+    /* 0x18 */ 'O', 'P', '{', '}', 0,   0,   'A', 'S',
+    /* 0x20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':',
+    /* 0x28 */ '"', '~', 0,  '|', 'Z', 'X', 'C', 'V',
+    /* 0x30 */ 'B', 'N', 'M', '<', '>', '?', 0,   0,
+    /* 0x38 */ 0,   ' ', 0,  0,   0,   0,   0,   0,
+    /* 0x40 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x48 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x50 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x58 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x60 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x68 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x70 */ 0,   0,  0,  0,   0,   0,   0,   0,
+    /* 0x78 */ 0,   0,  0,  0,   0,   0,   0,   0,
 };
 
 void kbd_push(char c)
@@ -48,6 +70,20 @@ void kbd_push(char c)
     {
         g_kbd_buf[g_kbd_head] = c;
         g_kbd_head = next;
+    }
+}
+
+/* Keyboard echo belongs to the interactive app console, never the log
+ * screen.  Falls back to printf when no framebuffer console is available. */
+static void kbd_echo(char c)
+{
+    if (lv_app_console_active()) {
+        lv_app_console_putc(c);
+        #if SERIAL_LOGGING==1
+        serial_putchar(c);
+        #endif
+    } else {
+        klibc.printf("%c", c);
     }
 }
 
@@ -93,6 +129,13 @@ static int atkbd_write_data(u8 data) {
     return 0;
 }
 
+static int atkbd_read_ack(void) {
+    if (atkbd_wait_input() != 0)
+        return -1;
+    (void)inb(0x60); /* ACK (0xFA) or resend (0xFE); consume it either way */
+    return 0;
+}
+
 void atkbd_init(void) {
     u32 i;
 
@@ -120,13 +163,21 @@ void atkbd_init(void) {
     }
 
     u8 status = inb(0x60);
-    status |= 0x02;
+
+    status |= 0x02; /* enable keyboard IRQ (bit 1) */
     atkbd_send_cmd(0x60);
     atkbd_write_data(status);
-    atkbd_send_cmd(0xAE);
-    atkbd_send_cmd(0xA8);
-    atkbd_write_data(0xF4);
-    atkbd_wait_input();
+    atkbd_send_cmd(0xAE); /* enable keyboard */
+
+    /* Force scancode set 1 so the tables above match the bytes from port 0x60. */
+    atkbd_write_data(0xF0);
+    atkbd_read_ack();
+    atkbd_write_data(0x01);
+    atkbd_read_ack();
+
+    atkbd_write_data(0xF4); /* enable scanning */
+    atkbd_read_ack();
+    atkbd_flush();
 
     klog("atkbd","atkbd_init() done");
 }
@@ -152,16 +203,27 @@ static void atkbd_process_scancode(u8 scancode) {
     if (make < 128) {
         g_key_state[make] = pressed ? 1 : 0;
         if (pressed) {
-            u8 c = g_shift ? g_keymap_shift[make] : g_keymap[make];
-            if (c) {
-                vga_putchar(c);
-                kbd_push(c);
-            } else if (make == 0x1C) {
-                vga_putchar('\n');
-                kbd_push('\n');
-            } else if (make == 0x0E) {
-                vga_backspace();
-                kbd_push('\b');
+            int ctrl = g_key_state[0x1D] || g_key_state[0x38];
+
+            /* ctrl + 0..3 shifts the visible screen.  Set 1 number keys
+             * are 0x52..0x55; swallow them so they never reach the shell. */
+            if (ctrl && make >= 0x52 && make <= 0x55) {
+                console_switch_screen((u32)(make - 0x52));
+                return;
+            }
+
+            {
+                u8 c = g_shift ? g_keymap_shift[make] : g_keymap[make];
+                if (c) {
+                    kbd_echo((char)c);
+                    kbd_push((char)c);
+                } else if (make == 0x1C) {
+                    kbd_echo('\n');
+                    kbd_push('\n');
+                } else if (make == 0x0E) {
+                    kbd_echo('\b');
+                    kbd_push('\b');
+                }
             }
         }
     }

@@ -196,14 +196,9 @@ __init(){
     #if KERNEL_PANIC_TEST==1
     panic("kernel panic testing not fatal");
     #endif
-    {
-        int sysrc_result = takeover();
-
-        if (sysrc_result == CON_GRANT)
-            initram_getty_init(ramfs_get());
-        else
-            klog("sysrc", "boot denied, permission result %d", sysrc_result);
-    }
+    /* sysrc is created as PID 1 by initram_getty_init() and runs from the
+     * scheduler; kernel_main() must not run it synchronously. */
+    initram_getty_init(ramfs_get());
     #endif //usb debugs
 }
 

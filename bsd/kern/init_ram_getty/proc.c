@@ -70,6 +70,7 @@ struct task *task_alloc(const char *name, void *arg)
     t->state = TASK_NEW;
     t->ticks = 0;
     t->arg = arg;
+    t->console = 0;
     fs_task_init(t);
 
     g_task_count++;
@@ -139,6 +140,20 @@ struct task *task_create(const char *name, void (*entry)(void), void *arg)
     return t;
 }
 
+/* A paused task is created before the scheduler boots but is not runnable
+ * until sysrc (PID 1) has finished bringing up the unit graph. */
+void task_pause(struct task *t)
+{
+    if (t)
+        t->state = TASK_NEW;
+}
+
+void task_resume(struct task *t)
+{
+    if (t && t->state != TASK_ZOMBIE)
+        t->state = TASK_RUNNING;
+}
+
 void task_exit(u32 status)
 {
     struct task *p;
@@ -184,6 +199,7 @@ u32 task_vfork(void)
     t->state = TASK_NEW;
     t->ticks = 0;
     t->arg = 0;
+    t->console = p->console;
     t->vfork_parent = p->pid;
     klibc.memcpy(t->fd, p->fd, sizeof(t->fd));
     klibc.memcpy(t->procbuf, p->procbuf, sizeof(t->procbuf));

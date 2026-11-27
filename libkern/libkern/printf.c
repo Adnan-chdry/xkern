@@ -5,6 +5,8 @@
 #include "IOGraphicsFamily/fb.h"
 #include "IOGraphicsFamily/font.h"
 #include "gpukit/lv_console.h"
+#include "gpukit/lv_app_console.h"
+#include "init_ram_getty.h"
 #include "float.h"
 #include "math.h"
 #include "kernel.config"
@@ -14,6 +16,22 @@ static void print_str(char **buf, u32 *pos, u32 n, const char *s);
 static void print_num64(char **buf, u32 *pos, u32 n, unsigned long long val64, int base, int upper, int sign, int width, int zero);
 
 static void print_float(char **buf, u32 *pos, u32 n, double value, int prec, int width, int zero, int plus, int space);
+
+/* Sysrc log styling.  The takeover flag is armed by sysrc itself; the
+ * per-call flag is set only around console_log() so unrelated printf() /
+ * klog() output keeps its normal colour. */
+static int g_sysrc_style_enabled;
+static int g_current_style;
+
+void console_enable_sysrc_style(void)
+{
+    g_sysrc_style_enabled = 1;
+}
+
+void console_sysrc_style(int on)
+{
+    g_current_style = (on && g_sysrc_style_enabled) ? 1 : 0;
+}
 
 static const double _ftoa_pow10[] = {
     1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0,
@@ -201,8 +219,17 @@ static void print_char(char **buf, u32 *pos, u32 n, char c)
             (*pos)++;
         }
     } else {
-        if (lv_console_active()) {
-            lv_console_putc(c);
+        /* App tasks (PID 2 shell and children) own console 2.  Everything
+         * else writes to the log console on screen 1. */
+        u32 console = (g_cur_task && g_cur_task->console)
+                    ? g_cur_task->console : 1;
+        if (console == 2 && lv_app_console_active()) {
+            lv_app_console_putc(c);
+            #if SERIAL_LOGGING==1
+            serial_putchar(c);
+            #endif
+        }else if (lv_console_active()) {
+            lv_console_putc_styled(c, (u8)g_current_style);
             #if SERIAL_LOGGING==1
             serial_putchar(c);
             #endif
@@ -419,14 +446,14 @@ int sprintf(char *buf, const char *fmt, ...)
 
 int putchar(int c)
 {
-    vga_putchar((char)c);
+    print_char(0, 0, 0, (char)c);
     return (unsigned char)c;
 }
 
 int puts(const char *s)
 {
-    while (*s)
-        vga_putchar(*s++);
-    vga_putchar('\n');
+    while (s && *s)
+        print_char(0, 0, 0, *s++);
+    print_char(0, 0, 0, '\n');
     return 0;
 }

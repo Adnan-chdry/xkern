@@ -86,6 +86,7 @@ struct task {
     u32  vfork_parent;   /* pid of parent waiting on this vfork child (0 = none) */
     struct xkern_fd fd[XKERN_MAX_FDS];
     char procbuf[1024];
+    u32  console;        /* output screen: 0=default, 1=logs, 2=apps */
 };
 
 struct script_task_data {
@@ -96,6 +97,8 @@ struct script_task_data {
 int  initram_collect(struct multiboot_info *mbi, struct ramfs *fs);
 void initram_reserve(void);
 int  initram_unpack(struct ramfs *fs); /* unpack the initrd before sysrc runs */
+struct task *initram_spawn_init(struct ramfs *fs); /* create the /init task (paused) */
+void initram_start_init(void); /* called by sysrc when the unit graph is up */
 int  initram_getty_init(struct ramfs *fs);
 
 /* script.c - kernel direct, no int 0x80 */
@@ -138,6 +141,8 @@ void sched_tick(void);
 struct task *task_alloc(const char *name, void *arg);
 void task_set_entry(struct task *t, void (*entry)(void), u64 argc, u64 argv);
 struct task *task_create(const char *name, void (*entry)(void), void *arg);
+void task_pause(struct task *t);
+void task_resume(struct task *t);
 void task_exit(u32 status);
 struct task *task_find(u32 pid);
 int task_count(void);

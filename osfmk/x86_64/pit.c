@@ -5,6 +5,7 @@
 #include "klog.h"
 #include "IOUSBFamily/hid/usbhid.h"
 #include "gpukit/lv_console.h"
+#include "gpukit/lv_app_console.h"
 #include "IONetFamily/ionet.h"
 
 static volatile uint32_t g_pit_ticks;
@@ -56,5 +57,7 @@ void pit_handler_irq0(void) {
     /* keep LVGL console animations advancing + flush pending text */
     if (lv_console_active())
         lv_console_pump();
+    if (lv_app_console_active())
+        lv_app_console_pump();
     pic_send_eoi(0);
 }

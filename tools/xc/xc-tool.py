@@ -4,7 +4,7 @@
 import argparse
 import pathlib
 import shutil
-import struct
+import subprocess
 import sys
 import zipfile
 
@@ -97,31 +97,10 @@ def command_package(args):
 
 
 def cpio_newc(root, output):
-    entries = [root]
-    entries.extend(sorted(p for p in root.rglob("*") if p.is_dir()))
-    entries.extend(sorted(p for p in root.rglob("*") if p.is_file()))
+    """Pack root with GNU cpio (newc), exactly like scripts/build_initramfs.sh."""
+    command = "find . -print0 | LC_ALL=C sort -z | cpio -o -H newc --null --quiet"
     with output.open("wb") as archive:
-        ino = 1
-        for path in entries:
-            relative = path.relative_to(root).as_posix()
-            name = "." if relative == "." else relative
-            encoded_name = name.encode() + b"\0"
-            is_dir = path.is_dir()
-            data = b"" if is_dir else path.read_bytes()
-            mode = (0o040755 if is_dir else 0o100644)
-            fields = (ino, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0,
-                      len(encoded_name), 0)
-            archive.write(b"070701" + b"".join(f"{n:08x}".encode() for n in fields))
-            archive.write(encoded_name)
-            archive.write(b"\0" * ((-archive.tell()) % 4))
-            archive.write(data)
-            archive.write(b"\0" * ((-archive.tell()) % 4))
-            ino += 1
-        trailer = b"TRAILER!!!\0"
-        fields = (ino, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(trailer), 0)
-        archive.write(b"070701" + b"".join(f"{n:08x}".encode() for n in fields))
-        archive.write(trailer)
-        archive.write(b"\0" * ((-archive.tell()) % 4))
+        subprocess.run(["sh", "-c", command], cwd=root, stdout=archive, check=True)
 
 
 def command_deploy(args):

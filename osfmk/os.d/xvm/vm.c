@@ -58,6 +58,51 @@ static u32 fetch_u32(const u8 *p)
 	return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
+/* String values are s32 handles: >=0 indexes chunk string constants,
+ * <0 indexes a runtime string owned by the VM (-handle - 1). */
+#define XVM_STR_BAD ((s32)0x80000000u)
+
+static void vm_free_strs(struct xvm_vm *vm)
+{
+	u32 i;
+
+	for (i = 0; i < vm->nstrs; i++) {
+		if (vm->strs[i])
+			osd_free(vm->strs[i]);
+		vm->strs[i] = 0;
+	}
+	vm->nstrs = 0;
+}
+
+static const char *vm_str(struct xvm_vm *vm, const struct xvm_chunk *c, s32 h)
+{
+	if (h >= 0)
+		return h < (s32)c->nconsts_s ? c->consts_s[h] : 0;
+	{
+		u32 slot = (u32)(-h - 1);
+
+		return slot < vm->nstrs ? vm->strs[slot] : 0;
+	}
+}
+
+static s32 vm_intern(struct xvm_vm *vm, const char *s)
+{
+	char *copy;
+	u32 len;
+
+	if (!s)
+		return XVM_STR_BAD;
+	if (vm->nstrs >= XVM_STR_MAX)
+		return XVM_STR_BAD;
+	len = (u32)klibc.strlen(s);
+	copy = (char *)xvm_malloc(len + 1);
+	if (!copy)
+		return XVM_STR_BAD;
+	klibc.memcpy(copy, s, len + 1);
+	vm->strs[vm->nstrs] = copy;
+	return (s32)(-(vm->nstrs++) - 1);
+}
+
 int xvm_load(struct xvm_chunk *c, const u8 *buf, u32 sz)
 {
 	u32 off = 4; /* skip magic */
@@ -183,6 +228,7 @@ s32 xvm_run(struct xvm_vm *vm)
 		vm->halted = 1;
 		return 0;
 	}
+	vm_free_strs(vm);
 
 	while (!vm->halted) {
 		u8 op;
@@ -249,26 +295,122 @@ s32 xvm_run(struct xvm_vm *vm)
 		}
 
 		case XOP_OUTS: {
-			s32 idx = vm->sp ? POP() : -1;
-			if (idx >= 0 && (u32)idx < c->nconsts_s)
-				xvm_io_out_str(c->consts_s[idx]);
+			s32 handle = vm->sp ? POP() : -1;
+			const char *s = vm_str(vm, c, handle);
+
+			xvm_io_out_str(s ? s : "");
 			xvm_io_out_str("\n");
 			break;
 		}
-		//xvm input system
-		case XOP_INS: {
-		    s32 i = vm->sp ?POP():0;
-			xvm_io_in_str(i);
-			xvm_io_in_str("\n");
+
+		/* Real console input: std.in() / std.in("prompt"). */
+		case XOP_IN: {
+			s32 handle = vm->sp ? POP() : -1;
+			const char *prompt = vm_str(vm, c, handle);
+
+			PUSH((s32)xvm_io_in_int(prompt ? prompt : ""));
 			break;
 		}
 
-		case XOP_IN: {
-		    s32 idx = vm->sp ?POP() : -1;
-						if(idx >= 0 && (u32)idx <c->nconsts_s)
-						xvm_io_in_str(c->consts_i[idx]);
-					xvm_io_out_str("\n");
-					break;
+		/* std.ins(): read a line from the keyboard into a runtime string. */
+		case XOP_INS: {
+			char line[XVM_LINE_MAX];
+			s32 handle = vm->sp ? POP() : -1;
+			const char *prompt = vm_str(vm, c, handle);
+
+			xvm_io_in_line(prompt ? prompt : "", line, sizeof(line));
+			PUSH(vm_intern(vm, line));
+			break;
+		}
+
+		case XOP_STREQ: {
+			s32 b = POP(), a = POP();
+			const char *sa = vm_str(vm, c, a);
+			const char *sb = vm_str(vm, c, b);
+
+			PUSH(sa && sb && klibc.strcmp(sa, sb) == 0);
+			break;
+		}
+
+		case XOP_TOKEN: {
+			char token[XVM_LINE_MAX];
+			s32 index = POP();
+			s32 handle = POP();
+			const char *line = vm_str(vm, c, handle);
+
+			if (line && xvm_io_token_at(line, (u32)index, token, sizeof(token)))
+				PUSH(vm_intern(vm, token));
+			else
+				PUSH(vm_intern(vm, ""));
+			break;
+		}
+
+		case XOP_ARGCOUNT: {
+			s32 handle = POP();
+			const char *line = vm_str(vm, c, handle);
+
+			PUSH(line ? xvm_io_token_count(line) : 0);
+			break;
+		}
+
+		case XOP_TAIL: {
+			char tail[XVM_LINE_MAX];
+			s32 index = POP();
+			s32 handle = POP();
+			const char *line = vm_str(vm, c, handle);
+
+			if (line && xvm_io_tail(line, (u32)index, tail, sizeof(tail)))
+				PUSH(vm_intern(vm, tail));
+			else
+				PUSH(vm_intern(vm, ""));
+			break;
+		}
+
+		case XOP_LS: {
+			s32 handle = POP();
+			const char *path = vm_str(vm, c, handle);
+
+			xvm_io_ls(path ? path : "");
+			PUSH(0);
+			break;
+		}
+
+		case XOP_CAT: {
+			s32 handle = POP();
+			const char *path = vm_str(vm, c, handle);
+
+			xvm_io_cat(path ? path : "");
+			PUSH(0);
+			break;
+		}
+
+		case XOP_CD: {
+			s32 handle = POP();
+			const char *path = vm_str(vm, c, handle);
+
+			PUSH(xvm_io_chdir(path ? path : "") == 0);
+			break;
+		}
+
+		case XOP_PWD:
+			PUSH(vm_intern(vm, xvm_io_getcwd()));
+			break;
+
+		case XOP_UNAME:
+			PUSH(vm_intern(vm, xvm_io_uname()));
+			break;
+
+		case XOP_WHOAMI:
+			PUSH(vm_intern(vm, xvm_io_whoami()));
+			break;
+
+		/* std.app()/std.run(): start a bundle in a new task. */
+		case XOP_APP: {
+			s32 handle = vm->sp ? POP() : -1;
+			const char *path = vm_str(vm, c, handle);
+
+			PUSH(path ? xvm_io_run_app(path) : -1);
+			break;
 		}
 
 		case XOP_HALT:
@@ -374,6 +516,7 @@ s32 xvm_run(struct xvm_vm *vm)
 		}
 	}
 
+	vm_free_strs(vm);
 	return vm->retv;
 }
 

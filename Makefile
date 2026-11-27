@@ -55,6 +55,16 @@ ASFLAGS = -f elf64
 LDFLAGS = -m elf_x86_64 -T pexpert/x86_64/linker.ld
 
 
+# Boot entry selection.  BOOT_VGA=1 in include/kernel.config assembles
+# boot_vga.asm (VGA text mode, no Multiboot framebuffer request); otherwise
+# the normal framebuffer boot.asm is used.
+BOOT_VGA := $(shell awk '/^[[:space:]]*#define[[:space:]]+BOOT_VGA[[:space:]]/ { print $$3; exit }' include/kernel.config)
+ifeq ($(BOOT_VGA),1)
+BOOT_ASM := pexpert/x86_64/boot_vga.asm
+else
+BOOT_ASM := pexpert/x86_64/boot.asm
+endif
+
 BOOT_OBJS = pexpert/x86_64/boot.o pexpert/x86_64/loader_config.o \
             pexpert/x86_64/multiboot2.o
 # litter: GRUB Multiboot2 boot-option parser, queried by the whole kernel.
@@ -72,6 +82,7 @@ include devkits/gpukit/lvgl/Makefile
 LVGL_OBJ := $(LVGL_SRC:.c=.o)
 
 GPUKIT_OBJS = devkits/gpukit/src/lv_port.o devkits/gpukit/src/lv_console.o \
+              devkits/gpukit/src/lv_app_console.o \
               devkits/gpukit/src/cursor_block_console.o \
               devkits/gpukit/BootScreen/boot.o devkits/gpukit/BootScreen/plymouth.o \
               devkits/gpukit/BootScreen/background_tasks.o
@@ -190,7 +201,7 @@ osfmk/x86_64/clock.o: osfmk/x86_64/clock.asm
 	$(Q)$(AS) $(ASFLAGS) $< -o $@
 
 
-pexpert/x86_64/boot.o: pexpert/x86_64/boot.asm
+pexpert/x86_64/boot.o: $(BOOT_ASM) include/kernel.config
 	$(Q)echo "AS      $<"
 	$(Q)$(AS) $(ASFLAGS) $< -o $@
 
@@ -255,14 +266,17 @@ devkits/gpukit/payload/install_payload.o: $(PAYLOAD_S) $(wildcard install.img)
 payload: $(PAYLOAD_S)
 	$(Q)echo "PAYLOAD refreshed (next 'make' embeds install.img in the kernel)"
 
-$(INITRAMFS): scripts/build_initramfs.sh tools/xc/xc-tool.py tools/xc/xc.py tools/xc/examples/hello.xc \
+$(INITRAMFS): scripts/build_initramfs.sh \
+               tools/xc/xc-tool.py tools/xc/xc.py \
+               $(wildcard tools/xc/examples/*.xc) \
                $(wildcard osfmk/sysrc/units/*.service) osfmk/sysrc/units.list \
+               osfmk/sysrc/initrd.apps osfmk/sysrc/osperm.table \
                $(wildcard osfmk/sysrc/config/*)
 	$(Q)echo "RDISK   $@"
 	$(Q)scripts/build_initramfs.sh
 
-run-nogui:
-	$(Q)echo "QEMU	  $<(GRUB BOOT)"
+run-nogui: $(TARGET).iso
+	$(Q)echo "QEMU	  $< (GRUB BOOT)"
 	$(Q)qemu-system-x86_64 -cdrom $(TARGET).iso -nographic
 
 run-initrd: $(TARGET).iso
@@ -323,6 +337,15 @@ $(TARGET).iso: $(TARGET) $(INITRAMFS) $(GRUB_PLAT_DIR)/boot.img
 
 iso: $(TARGET).iso
 
+# ncurses configuration editor: kernel.config + sysrc/initrd options.
+kmenuconfig menuconfig:
+	$(Q)python3 scripts/kmenuconfig.py
+
+# Standalone macOS-style test rootfs and cpio (does not touch the boot ISO).
+test-initrd:
+	$(Q)echo "RDISK   test/initrd.cpio"
+	$(Q)scripts/build_test_initrd.sh
+
 install-headers:
 	$(Q)echo "INSTALL headers -> /usr/include/xkern"
 	$(Q)mkdir -p /usr/include/xkern
@@ -351,7 +374,7 @@ clean:
 	$(Q)echo "CLEAN"
 	$(Q)rm -f $(OBJS) $(DEPFILES) $(TARGET) $(INITRAMFS) $(PAYLOAD_S)
 	$(Q)rm -f osfmk/x86_64/trampoline.bin
-	$(Q)rm -rf initrd_stage build
+	$(Q)rm -rf init initrd_stage test/initrd build
 	$(Q)rm osfmk/kern/version.c
 
 run: $(TARGET).iso
@@ -375,4 +398,4 @@ flash-sdb: $(TARGET).iso
 	$(Q)echo "FLASH   $< to /dev/sdb (USB drive)"
 	$(Q)sudo dd if=$(TARGET).iso of=/dev/sdb bs=4M status=progress conv=fsync
 
-.PHONY: all clean run qemu run-initrd usb-run usb-run-xhci usb-run-all xkutil iso payload gen_ver install-headers help flash-sdb
+.PHONY: all clean run qemu run-initrd usb-run usb-run-xhci usb-run-all xkutil iso test-initrd payload gen_ver install-headers help flash-sdb

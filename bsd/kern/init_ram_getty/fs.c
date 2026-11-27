@@ -402,7 +402,7 @@ int fs_stat(struct task *t, const char *path, struct xkern_stat *st)
 int fs_fstat(struct task *t, int fd, struct xkern_stat *st)
 {
     struct xkern_fd *f;
-    char path[RAMFS_NAME_MAX];
+    char path[RAMFS_NAME_MAX + 2];
     int i;
 
     if (fd < 0 || fd >= XKERN_MAX_FDS)

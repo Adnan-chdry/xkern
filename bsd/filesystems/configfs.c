@@ -42,7 +42,7 @@ static void trim(char *s)
         s[--n] = '\0';
 }
 
-/* systemd-style keys: "ExecStart", "exec_start" and "exec-start" are equal. */
+/* sysrc unit keys: "ExecStart", "exec_start" and "exec-start" are equal. */
 static int key_equal(const char *a, const char *b)
 {
     if (!a || !b)
@@ -252,7 +252,14 @@ int config_foreach_line(const char *file, config_line_cb cb, void *ctx)
         return CONFIGFS_ERROR;
 
     while (pos <= f->size) {
-        char c = pos == f->size ? '\n' : (char)f->data[pos++];
+        char c;
+
+        if (pos == f->size) {
+            c = '\n';
+            pos++; /* consume the synthetic newline so the loop terminates */
+        } else {
+            c = (char)f->data[pos++];
+        }
 
         if (c == '\n' || len == sizeof(line) - 1) {
             line[len] = '\0';

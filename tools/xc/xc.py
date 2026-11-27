@@ -9,6 +9,7 @@ import sys
 
 MAGIC = b"XA\x02\x00"
 
+# Existing opcode numbers are stable; new string/shell opcodes are appended.
 OPS = {
     "HALT": 8, "PUSHI": 1, "PUSHS": 2, "POP": 19,
     "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6, "MOD": 17,
@@ -16,6 +17,10 @@ OPS = {
     "RET": 13, "OUT": 7, "OUTS": 16, "JMP": 9,
     "JZ": 10, "JNZ": 11, "LT": 20, "LE": 21, "GT": 22,
     "GE": 23, "EQ": 24, "NE": 25, "NOT": 26,
+    "IN": 27, "INS": 28, "STREQ": 29, "TOKEN": 30,
+    "ARGCOUNT": 31, "LS": 32, "CAT": 33, "CD": 34,
+    "PWD": 35, "UNAME": 36, "WHOAMI": 37, "TAIL": 38,
+    "APP": 39,
 }
 
 
@@ -73,6 +78,11 @@ class Parser:
             raise CompileError(f"expected identifier, got {value!r}")
         return value
 
+    def type_spec(self, default="int"):
+        if self.peek("int") or self.peek("string"):
+            return self.take()[1]
+        return default
+
     def parse(self):
         functions = []
         while not self.peek()[0] == "eof":
@@ -82,19 +92,19 @@ class Parser:
                 self.accept(";")
                 continue
             self.accept("func")
-            self.accept("int")
+            returns = self.type_spec("int")
             name = self.identifier()
             self.take("(")
             params = []
             if not self.peek(")"):
                 while True:
-                    self.accept("int")
-                    params.append(self.identifier())
+                    typ = self.type_spec("int")
+                    params.append((typ, self.identifier()))
                     if not self.accept(","):
                         break
             self.take(")")
-            functions.append({"name": name, "params": params,
-                              "body": self.block()})
+            functions.append({"name": name, "returns": returns,
+                              "params": params, "body": self.block()})
         if not functions:
             raise CompileError("source must define at least one function")
         names = [f["name"] for f in functions]
@@ -118,11 +128,12 @@ class Parser:
         if self.accept("{"):
             self.pos -= 1
             return ("block", self.block())
-        if self.accept("int"):
+        if self.peek("int") or self.peek("string"):
+            typ = self.take()[1]
             name = self.identifier()
             value = self.expression() if self.accept("=") else None
             self.accept(";")
-            return ("decl", name, value)
+            return ("decl", typ, name, value)
         if self.accept("return"):
             value = None if self.peek(";") or self.peek("}") else self.expression()
             self.accept(";")
@@ -202,9 +213,10 @@ class FunctionCompiler:
         self.strings = strings
         self.code = bytearray()
         self.locals = {}
+        self.local_types = {}
         self.fixups = {}
-        for param in function["params"]:
-            self.local(param)
+        for typ, param in function["params"]:
+            self.local(param, typ)
 
     def emit(self, name):
         self.code.append(OPS[name])
@@ -215,10 +227,19 @@ class FunctionCompiler:
     def emit_s32(self, value):
         self.code.extend(struct.pack("<i", value))
 
-    def local(self, name):
+    def local(self, name, typ="int"):
         if name not in self.locals:
             self.locals[name] = len(self.locals)
+            self.local_types[name] = typ
+        elif self.local_types[name] != typ:
+            raise CompileError(f"{name!r} is already declared as "
+                               f"{self.local_types[name]}")
         return self.locals[name]
+
+    @staticmethod
+    def require(actual, expected, what):
+        if actual != expected:
+            raise CompileError(f"{what}: expected {expected}, got {actual}")
 
     def jump(self, op):
         self.emit(op)
@@ -230,55 +251,165 @@ class FunctionCompiler:
         struct.pack_into("<I", self.code, at, target)
         self.fixups[at] = target
 
+    def push_str(self, value):
+        self.emit("PUSHS")
+        self.emit_u32(self.strings.add(value))
+
     def expr(self, node):
         kind = node[0]
         if kind == "number":
             self.emit("PUSHI")
             self.emit_s32(node[1])
-        elif kind == "string":
-            idx = self.strings.add(node[1])
-            self.emit("PUSHS")
-            self.emit_u32(idx)
-        elif kind == "name":
+            return "int"
+        if kind == "string":
+            self.push_str(node[1])
+            return "string"
+        if kind == "name":
             if node[1] not in self.locals:
                 raise CompileError(f"unknown local {node[1]!r} in {self.function['name']}")
             self.emit("LOAD")
             self.emit_u32(self.locals[node[1]])
-        elif kind == "unary":
-            self.expr(node[2])
+            return self.local_types[node[1]]
+        if kind == "unary":
+            typ = self.expr(node[2])
+            self.require(typ, "int", f"unary {node[1]}")
             self.emit("NEG" if node[1] == "-" else "NOT")
-        elif kind == "binary":
+            return "int"
+        if kind == "binary":
             op, left, right = node[1:]
-            self.expr(left)
-            self.expr(right)
+
+            if op in ("&&", "||"):
+                self.require(self.expr(left), "int", f"left side of {op}")
+                skip = self.jump("JZ" if op == "&&" else "JNZ")
+                self.require(self.expr(right), "int", f"right side of {op}")
+                end = self.jump("JMP")
+                self.patch(skip, len(self.code))
+                self.emit("PUSHI")
+                self.emit_s32(1 if op == "||" else 0)
+                self.patch(end, len(self.code))
+                return "int"
+
+            left_t = self.expr(left)
+            right_t = self.expr(right)
+            if op in ("==", "!=") and left_t == right_t == "string":
+                self.emit("STREQ")
+                if op == "!=":
+                    self.emit("NOT")
+                return "int"
+            self.require(left_t, "int", f"left side of {op}")
+            self.require(right_t, "int", f"right side of {op}")
             opcode = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV",
                       "%": "MOD", "<": "LT", "<=": "LE", ">": "GT",
                       ">=": "GE", "==": "EQ", "!=": "NE"}.get(op)
-            if op in ("&&", "||"):
-                raise CompileError("logical && and || are not supported yet")
+            if opcode is None:
+                raise CompileError(f"unsupported operator {op!r}")
             self.emit(opcode)
-        elif kind == "call":
-            name, args = node[1:]
-            if name == "std.out":
-                if len(args) != 1:
-                    raise CompileError("std.out expects exactly one argument")
-                self.expr(args[0])
-                self.emit("OUTS" if args[0][0] == "string" else "OUT")
+            return "int"
+        if kind == "call":
+            return self.call(node[1], node[2])
+        raise CompileError(f"unsupported expression node {kind}")
+
+    def call(self, name, args):
+        if name == "std.out":
+            if len(args) != 1:
+                raise CompileError("std.out expects exactly one argument")
+            typ = self.expr(args[0])
+            self.emit("OUTS" if typ == "string" else "OUT")
+            self.emit("PUSHI")
+            self.emit_s32(0)
+            return "int"
+
+        if name in ("std.outs", "std.echo"):
+            if len(args) != 1:
+                raise CompileError(f"{name} expects exactly one string")
+            self.require(self.expr(args[0]), "string", name)
+            self.emit("OUTS")
+            self.emit("PUSHI")
+            self.emit_s32(0)
+            return "int"
+
+        if name in ("std.in", "std.ins"):
+            if len(args) > 1:
+                raise CompileError(f"{name} takes at most one prompt argument")
+            if args:
+                self.require(self.expr(args[0]), "string", f"{name} prompt")
+            else:
+                self.push_str("")
+            self.emit("IN" if name == "std.in" else "INS")
+            return "int" if name == "std.in" else "string"
+
+        if name == "std.streq":
+            if len(args) != 2:
+                raise CompileError("std.streq expects two strings")
+            self.require(self.expr(args[0]), "string", "std.streq left")
+            self.require(self.expr(args[1]), "string", "std.streq right")
+            self.emit("STREQ")
+            return "int"
+
+        if name in ("std.arg", "std.tail"):
+            if len(args) != 2:
+                raise CompileError(f"{name} expects a line and an index")
+            self.require(self.expr(args[0]), "string", f"{name} line")
+            self.require(self.expr(args[1]), "int", f"{name} index")
+            self.emit("TOKEN" if name == "std.arg" else "TAIL")
+            return "string"
+
+        if name == "std.argc":
+            if len(args) != 1:
+                raise CompileError("std.argc expects one line")
+            self.require(self.expr(args[0]), "string", "std.argc line")
+            self.emit("ARGCOUNT")
+            return "int"
+
+        if name in ("std.ls", "std.cat", "std.cd"):
+            if len(args) > 1:
+                raise CompileError(f"{name} takes at most one path")
+            if args:
+                self.require(self.expr(args[0]), "string", f"{name} path")
+            else:
+                self.push_str("")
+            self.emit({"std.ls": "LS", "std.cat": "CAT", "std.cd": "CD"}[name])
+            return "int"
+
+        if name in ("std.pwd", "std.uname", "std.whoami"):
+            if args:
+                raise CompileError(f"{name} takes no arguments")
+            self.emit({"std.pwd": "PWD", "std.uname": "UNAME",
+                       "std.whoami": "WHOAMI"}[name])
+            return "string"
+
+        if name in ("std.app", "std.run"):
+            if len(args) != 1:
+                raise CompileError(f"{name} expects one app path")
+            self.require(self.expr(args[0]), "string", f"{name} path")
+            self.emit("APP")
+            return "int"
+
+        if name == "std.exit":
+            if len(args) > 1:
+                raise CompileError("std.exit takes at most one status")
+            if args:
+                self.require(self.expr(args[0]), "int", "std.exit status")
+            else:
                 self.emit("PUSHI")
                 self.emit_s32(0)
-            else:
-                if name not in self.functions:
-                    raise CompileError(f"unknown function {name!r}")
-                expected = self.functions[name]["argc"]
-                if len(args) != expected:
-                    raise CompileError(f"{name} expects {expected} args, got {len(args)}")
-                for arg in args:
-                    self.expr(arg)
-                self.emit("CALL")
-                self.emit_u32(self.functions[name]["index"])
-                self.emit_u32(len(args))
-        else:
-            raise CompileError(f"unsupported expression node {kind}")
+            self.emit("HALT")
+            self.emit("PUSHI")
+            self.emit_s32(0)
+            return "int"
+
+        if name not in self.functions:
+            raise CompileError(f"unknown function {name!r}")
+        target = self.functions[name]
+        if len(args) != len(target["params"]):
+            raise CompileError(f"{name} expects {len(target['params'])} args, "
+                               f"got {len(args)}")
+        for arg, (expected, _) in zip(args, target["params"]):
+            self.require(self.expr(arg), expected, f"{name} argument")
+        self.emit("CALL")
+        self.emit_u32(target["index"])
+        self.emit_u32(len(args))
+        return target["returns"]
 
     def stmt(self, statement):
         kind = statement[0]
@@ -286,17 +417,18 @@ class FunctionCompiler:
             for child in statement[1]:
                 self.stmt(child)
         elif kind == "decl":
-            _, name, value = statement
-            index = self.local(name)
+            _, typ, name, value = statement
+            index = self.local(name, typ)
             if value is not None:
-                self.expr(value)
+                self.require(self.expr(value), typ, f"declaration of {name}")
                 self.emit("STORE")
                 self.emit_u32(index)
         elif kind == "assign":
             _, name, value = statement
             if name not in self.locals:
                 raise CompileError(f"assignment to undeclared local {name!r}")
-            self.expr(value)
+            self.require(self.expr(value), self.local_types[name],
+                         f"assignment to {name}")
             self.emit("STORE")
             self.emit_u32(self.locals[name])
         elif kind == "expr":
@@ -304,14 +436,17 @@ class FunctionCompiler:
             self.emit("POP")
         elif kind == "return":
             if statement[1] is None:
+                typ = "int"
                 self.emit("PUSHI")
                 self.emit_s32(0)
             else:
-                self.expr(statement[1])
+                typ = self.expr(statement[1])
+            self.require(typ, self.function["returns"],
+                         f"return from {self.function['name']}")
             self.emit("RET")
         elif kind == "if":
             _, cond, yes, no = statement
-            self.expr(cond)
+            self.require(self.expr(cond), "int", "if condition")
             false_jump = self.jump("JZ")
             self.stmt(yes)
             if no is not None:
@@ -323,13 +458,15 @@ class FunctionCompiler:
                 self.patch(false_jump, len(self.code))
         elif kind == "while":
             _, cond, body = statement
+            self.require(self.expr(cond), "int", "while condition")
             loop_start = len(self.code)
-            self.expr(cond)
             end_jump = self.jump("JZ")
             self.stmt(body)
             back = self.jump("JMP")
             self.patch(back, loop_start)
             self.patch(end_jump, len(self.code))
+        else:
+            raise CompileError(f"unsupported statement {kind}")
 
 
 class StringTable:
@@ -344,8 +481,10 @@ class StringTable:
 
 def compile_source(source):
     functions = Parser(tokenize(source)).parse()
-    table = {f["name"]: {"index": i, "argc": len(f["params"])}
-             for i, f in enumerate(functions)}
+    table = {}
+    for i, f in enumerate(functions):
+        table[f["name"]] = {"index": i, "argc": len(f["params"]),
+                            "params": f["params"], "returns": f["returns"]}
     strings = StringTable()
     compiled = []
     vars_table = []
@@ -371,8 +510,8 @@ def compile_source(source):
             struct.pack_into("<I", function["compiled"], at, target + function["offset"])
         code.extend(function["compiled"])
     main = next(f for f in compiled if f["name"] == "main")
-    if main["params"]:
-        raise CompileError("main() must not take parameters")
+    if main["params"] or main["returns"] != "int":
+        raise CompileError("main() must be int main() with no parameters")
 
     out = bytearray(MAGIC)
     out.extend(struct.pack("<IIIII", 0, len(strings.items), len(vars_table),

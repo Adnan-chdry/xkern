@@ -2,11 +2,11 @@
 #define SYSRC_H
 
 /*
- * sysrc - systemd-style service manager for xkern.
+ * sysrc - the service manager for xkern.
  *
- * main.c calls takeover(); sysrc resolves the unit graph from the initramfs,
- * runs the plugins, checks permissions and starts the requested target before
- * the initram getty boots the scheduler.
+ * sysrc is created as PID 1 before the scheduler starts.  It resolves the
+ * unit graph from the initramfs, runs the plugins, checks permissions and
+ * starts the requested target before resuming the /init task.
  */
 
 #include "types.h"
@@ -28,10 +28,10 @@ void console_log(const char *log);
 int  console_ret(const int num);
 
 /* lifecycle */
-int sysrc_init(void);
-int sysrc_start(void);
-int sysrc_status(void);
-int takeover(void);
+int  sysrc_init(void);
+int  sysrc_start(void);
+int  sysrc_status(void);
+void sysrc_task_main(void); /* PID 1 task entry; never returns */
 
 /* permissions */
 int         perm_find(u16 id, struct perm_t *out);

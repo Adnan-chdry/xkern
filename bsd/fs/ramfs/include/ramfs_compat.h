@@ -7,8 +7,8 @@ extern "C" {
 
 #include "types.h"
 
-#define RAMFS_MAX_FILES 32
-#define RAMFS_NAME_MAX  64
+#define RAMFS_MAX_FILES 256
+#define RAMFS_NAME_MAX  96
 
 struct ramfs_file {
     char name[RAMFS_NAME_MAX];

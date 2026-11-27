@@ -9,7 +9,9 @@ OUT
 kver
 pexpert/x86_64/xkern
 osfmk/x86_64/trampoline.bin
+init/
 initrd_stage/
+test/initrd/
 devkits/gpukit/payload/
 osfmk/kern/version.c
 

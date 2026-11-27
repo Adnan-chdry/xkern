@@ -17,17 +17,42 @@ python3 tools/xc/xc-tool.py new Example
 python3 tools/xc/xc-tool.py build Example.app
 python3 tools/xc/xc-tool.py check Example.app
 python3 tools/xc/xc-tool.py package Example.app
-python3 tools/xc/xc-tool.py deploy Example.app --root initrd_stage
+python3 tools/xc/xc-tool.py deploy Example.app --root init
 ```
 
-To build a new initramfs after staging:
+To build a new initramfs after staging, use the real GNU `cpio` builder:
 
 ```sh
-python3 tools/xc/xc-tool.py deploy Example.app --root initrd_stage \
-  --cpio iso/boot/init.cpio
+make test-initrd   # stages test/initrd and writes test/initrd.cpio
+make iso           # stages init and writes iso/boot/init.cpio
 ```
 
-The app entry is selected with `main=src/main.xa` in `config.conf`. Supported
-source constructs are `func`/`int` functions, integer parameters and locals,
-integer and string literals, arithmetic and comparisons, calls, `if`/`else`,
-`while`, `return`, and `std.out(value)`. `main()` must have no parameters.
+## Language
+
+Functions may return `int` (the default) or `string`; locals use `int` or
+`string`. Source constructs are arithmetic, comparisons, `&&`/`||`,
+`if`/`else`, `while`, `return`, function calls, string literals and the
+following builtins:
+
+| Builtin | Result | Description |
+| --- | --- | --- |
+| `std.out(value)` | `int` | print an integer or string with a newline |
+| `std.outs(str)` | `int` | print a string with a newline |
+| `std.in([prompt])` | `int` | real console input, parsed as an integer |
+| `std.ins([prompt])` | `string` | real console input, one whole line |
+| `std.streq(a, b)` | `int` | compare two strings |
+| `std.argc(line)` | `int` | count shell-style tokens in a line |
+| `std.arg(line, n)` | `string` | get token `n` from a line |
+| `std.tail(line, n)` | `string` | get tokens from `n` to the end |
+| `std.ls([path])` | `int` | list a boot-ramfs directory |
+| `std.cat(path)` | `int` | print a boot-ramfs file |
+| `std.cd([path])` | `int` | change the shell working directory |
+| `std.pwd()` | `string` | current working directory |
+| `std.uname()` | `string` | kernel release and architecture |
+| `std.whoami()` | `string` | current user |
+| `std.echo(str)` | `int` | alias for `std.outs(str)` |
+| `std.exit([status])` | `int` | stop the VM |
+
+`main()` must be `int main()` with no parameters. The staged
+`/Applications/shell.app` uses these builtins for real Unix-style commands
+(`help`, `ls`, `cd`, `pwd`, `cat`, `echo`, `uname`, `whoami`, `apps`, `exit`).

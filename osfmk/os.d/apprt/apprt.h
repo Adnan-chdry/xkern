@@ -28,5 +28,6 @@ int apprt_valid_dir(const char *appdir);
 int apprt_read_config(const char *appdir, struct app_config *cfg);
 int apprt_load_xa(const char *path, const u8 **out, u32 *sz);
 int apprt_app_run(const char *appdir);
+int apprt_app_spawn(const char *appdir); /* run bundle in a new task, pid or -1 */
 
 #endif

@@ -1,8 +1,9 @@
 # sysrc
 
-A small systemd-style service manager for xkern. It runs from
-`kernel_main()` (via `takeover()`) after the initramfs is unpacked and before
-the initram getty boots the scheduler.
+A small service manager for xkern. sysrc is created as **PID 1** before the
+scheduler starts. It unpacks the initramfs unit graph, runs plugins, checks
+permissions and starts the requested target, then resumes the `/init` task.
+It never runs synchronously from `kernel_main()`.
 
 ## Layout
 
@@ -10,15 +11,37 @@ the initram getty boots the scheduler.
 osfmk/sysrc/
   incs/                 public headers (sysrc, service, plugin)
   units/*.service       one unit per kernel task
-  units.list            unit index copied into /etc/systemd/system
+  units.list            unit index copied into /etc/sysrc/units
   config/               system.conf, plugins.list, permissions.conf
+  initrd.apps           XC bundles staged into the initramfs
   osperm.table          permission codes shared with main.c
-  sysmain.c             takeover(), lifecycle
+  sysmain.c             sysrc_task_main(), lifecycle
   service.c             unit parser, dependency graph, target branching
-  plugin.c              hook registry (audit, perm_gate, recovery)
+  plugin.c              hook registry (audit, perm_gate, recovery, trace,
+                        xc_validate, bootargs, status)
   perm.c                permission table and policy
   syslog.c              console_log()/console_ret()
 ```
+
+The generated rootfs is packed as a macOS-style newc cpio archive by
+`scripts/build_initramfs.sh`: it stages `init/` and writes
+`iso/boot/init.cpio`.
+
+## Configuration
+
+Run `make kmenuconfig` (or `make menuconfig`) for an ncurses editor with four
+pages:
+
+- **Kernel** — every `#define` in `include/kernel.config`; 0/1 values toggle
+  with `SPACE`, other values are edited with `ENTER`.
+- **Sysrc Units** — enable/disable entries in `units.list`.
+- **Sysrc Plugins** — toggle entries in `config/plugins.list`.
+- **Initrd Apps** — choose which XC examples are staged from `initrd.apps`
+  (`init.app` and `second.app` are always present for sysrc units).
+
+Press `s` to save, `b` to rebuild the customized initrd, or `i` to rebuild
+the whole ISO. `build_initramfs.sh` reads `initrd.apps` directly, so saved
+choices also apply to plain `make iso`.
 
 ## Unit keys
 
@@ -41,9 +64,20 @@ detected and reported through the `recovery` plugin.
 ## Plugins
 
 Plugins register hooks: `BOOT`, `PRE_START`, `POST_START`, `FAILURE`,
-`SHUTDOWN`. Built-ins are `audit`, `perm_gate` and `recovery`; enable or
-disable them in `/etc/sysrc/plugins.list`. A hook returning a negative value
-vetoes the transition.
+`SHUTDOWN`. Built-ins are:
+
+| Plugin | Purpose |
+| --- | --- |
+| `audit` | logs each unit transition |
+| `perm_gate` | enforces `Perm=` before `ExecStart` |
+| `recovery` | branches to the rescue target on failure |
+| `trace` | TSC timing for units and the whole graph |
+| `xc_validate` | verifies `Type=app` units point at a valid XA bundle |
+| `bootargs` | reads `sysrc-debug` from the GRUB command line |
+| `status` | prints unit counts and the final unit state dump |
+
+Enable or disable them in `/etc/sysrc/plugins.list`. A hook returning a
+negative value vetoes the transition.
 
 ## Config helpers
 

@@ -44,10 +44,15 @@
 /* Print silence before snapping instead of animating. */
 #define CON_IDLE_MS    0 //200
 
+/* LVGL label recolor span used only for sysrc's own console_log() lines. */
+#define SYSRC_STYLE_OPEN "#A0A0A0"
+#define SYSRC_STYLE_CLOSE "#"
+
 static char con_buf[CON_KEEP + 1];
 static u32  con_len;
 static u64  total_chars;
 static int  con_active;
+static int  con_styled;   /* currently inside a recolor span */
 
 static u64 last_char_ms;
 static u64 last_pump_ms;
@@ -61,18 +66,19 @@ static int anim_pending;
 
 static lv_obj_t *con_label;
 
-static void pump_settle(u32 max_ms)
+static void pump_settle(lv_obj_t *screen, u32 max_ms)
 {
     u64 start = tsc_ms();
 
     /*
      * Advance LVGL timers until the scroll reaches its target,
-     * bounded by max_ms.
+     * bounded by max_ms.  Use the console's own screen: logs must keep
+     * scrolling even while an app screen is visible.
      */
     for (;;) {
         lv_timer_handler();
 
-        if ((s32)lv_obj_get_scroll_y(lv_scr_act()) == cached_target)
+        if ((s32)lv_obj_get_scroll_y(screen) == cached_target)
             break;
 
         if ((u64)(tsc_ms() - start) >= max_ms)
@@ -110,6 +116,9 @@ int lv_console_start(u32 width, u32 height)
     lv_label_set_long_mode(
         con_label, LV_LABEL_LONG_WRAP);
 
+    /* Recolor markers are emitted only for sysrc log lines. */
+    lv_label_set_recolor(con_label, true);
+
     lv_obj_set_pos(con_label, 8, 16);
 
     lv_obj_set_width(
@@ -136,6 +145,7 @@ int lv_console_start(u32 width, u32 height)
     last_pump_ms = 0;
 
     cursor_block_reset();
+    con_styled = 0;
 
     con_active = 1;
 
@@ -164,27 +174,51 @@ static void evict_old_lines(void)
     con_len -= i;
 }
 
-void lv_console_putc(char c)
+static void con_append(char c)
 {
-    if (!con_active)
-        return;
-
     if (con_len + 2 > CON_KEEP)
         evict_old_lines();
 
-    /*
-     * If there is no newline to evict, remove one oldest byte
-     * to prevent the history buffer from overflowing.
-     */
+    /* If there is no newline to evict, drop one oldest byte. */
     if (con_len + 2 > CON_KEEP && con_len > 0) {
         for (u32 k = 1; k < con_len; k++)
             con_buf[k - 1] = con_buf[k];
-
         con_len--;
     }
 
     con_buf[con_len++] = c;
+}
 
+/* Append an invisible LVGL recolor marker.  It counts for the dirty check
+ * but never reaches the serial port and never moves the cursor. */
+static void con_marker(const char *s)
+{
+    while (*s) {
+        con_append(*s++);
+        total_chars++;
+    }
+}
+
+void lv_console_putc_styled(char c, u8 style)
+{
+    if (!con_active)
+        return;
+
+    if (style && !con_styled) {
+        con_marker(SYSRC_STYLE_OPEN);
+        con_styled = 1;
+    } else if (!style && con_styled) {
+        con_marker(SYSRC_STYLE_CLOSE);
+        con_styled = 0;
+    }
+
+    /* Keep recolor spans inside a single line. */
+    if (c == '\n' && con_styled) {
+        con_marker(SYSRC_STYLE_CLOSE);
+        con_styled = 0;
+    }
+
+    con_append(c);
     total_chars++;
     last_char_ms = tsc_ms();
     cursor_block_activity();
@@ -193,12 +227,18 @@ void lv_console_putc(char c)
         lv_console_pump();
 }
 
+void lv_console_putc(char c)
+{
+    lv_console_putc_styled(c, 0);
+}
+
 void lv_console_pump(void)
 {
     u64 flags;
     int idle;
     s32 cur;
     int dirty;
+    lv_obj_t *screen;
 
     if (!con_active)
         return;
@@ -231,6 +271,10 @@ void lv_console_pump(void)
     if (cursor_block_tick())
         dirty = 1;
 
+    screen = lv_obj_get_screen(con_label);
+    if (!screen)
+        screen = lv_scr_act();
+
     if (dirty || anim_pending) {
         if (dirty) {
             /* Re-render the label with the latest history + cursor. */
@@ -250,7 +294,7 @@ void lv_console_pump(void)
                 cached_target = 0;
         }
 
-        cur = (s32)lv_obj_get_scroll_y(lv_scr_act());
+        cur = (s32)lv_obj_get_scroll_y(screen);
 
         idle = ((u64)(tsc_ms() - last_char_ms)
                 >= CON_IDLE_MS) ? 1 : 0;
@@ -260,7 +304,7 @@ void lv_console_pump(void)
          * Snap to the bottom when output becomes idle.
          */
         lv_obj_scroll_to_y(
-            lv_scr_act(),
+            screen,
             cached_target,
             (idle || cur == cached_target)
                 ? LV_ANIM_OFF
@@ -270,7 +314,7 @@ void lv_console_pump(void)
         anim_pending = (cur != cached_target);
 
         if (anim_pending)
-            pump_settle(120*2);
+            pump_settle(screen, 120*2);
         else
             lv_timer_handler();
 
@@ -309,6 +353,7 @@ void lv_console_stop(void)
 void lv_console_settle(void)
 {
     u64 flags;
+    lv_obj_t *screen;
 
     if (!con_active || con_len == 0)
         return;
@@ -347,13 +392,16 @@ void lv_console_settle(void)
     if (cached_target < 0)
         cached_target = 0;
 
+    screen = lv_obj_get_screen(con_label);
+    if (!screen)
+        screen = lv_scr_act();
     lv_obj_scroll_to_y(
-        lv_scr_act(),
+        screen,
         cached_target,
         LV_ANIM_OFF
     );
 
-    pump_settle(600); //200
+    pump_settle(screen, 600); //200
 
     rendered_total = total_chars;
     anim_pending = 0;

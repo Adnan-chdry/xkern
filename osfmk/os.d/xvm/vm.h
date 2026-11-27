@@ -48,11 +48,23 @@ enum {
 	XOP_EQ,      /* 24 compare equality                  */
 	XOP_NE,      /* 25 compare inequality                */
 	XOP_NOT,     /* 26 logical not*/
-	XOP_IN,    /*27 input*/
-	XOP_INS,      /* 28 inputs for xvm */
+	XOP_IN,      /* 27 read s32 from console; prompt string idx on stack */
+	XOP_INS,     /* 28 read a line, push runtime string handle          */
+	XOP_STREQ,   /* 29 compare two string handles                       */
+	XOP_TOKEN,   /* 30 line handle + index -> string handle             */
+	XOP_ARGCOUNT,/* 31 line handle -> token count                       */
+	XOP_LS,      /* 32 list a directory in the boot ramfs               */
+	XOP_CAT,     /* 33 print a file from the boot ramfs                 */
+	XOP_CD,      /* 34 change the shell working directory               */
+	XOP_PWD,     /* 35 push current working directory as a string       */
+	XOP_UNAME,   /* 36 push kernel version string                       */
+	XOP_WHOAMI,  /* 37 push current user string                         */
+	XOP_TAIL,    /* 38 line handle + index -> remaining tokens          */
+	XOP_APP,     /* 39 spawn an XC app bundle, push child pid or -1      */
 };
 
 #define XVM_STACK_MAX 4096
+#define XVM_STR_MAX   128
 #define XVM_MAX_STEPS 10000000ull /* watchdog: runaway app aborts, not hangs */
 #define XVM_MAX_ITEMS 4096u      /* sanity cap per table */
 
@@ -91,6 +103,8 @@ struct xvm_vm {
 	s32 retv;
 	struct xvm_frame calls[XVM_CALL_MAX];
 	u32 call_depth;
+	char *strs[XVM_STR_MAX]; /* runtime strings from ins/token/pwd/... */
+	u32  nstrs;
 };
 
 /* Load an .xa image from memory. Returns 0 on success, -1 on bad format.

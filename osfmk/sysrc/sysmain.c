@@ -1,11 +1,14 @@
 /*
- * sysmain.c - sysrc entry point called by kernel_main() through takeover().
+ * sysmain.c - sysrc lifecycle.  sysrc runs as PID 1 and resumes /init once
+ * the service graph is up.
  */
 
 #include "sysrc.h"
 #include "service.h"
 #include "plugin.h"
 #include "configfs.h"
+#include "init_ram_getty.h"
+#include "boot.h"
 #include "klibc.h"
 #include <kernel.config>
 
@@ -17,16 +20,20 @@ int sysrc_init(void)
         return CON_GRANT;
 
     configfs_set_fs(ramfs_get());
+    script_set_fs(ramfs_get());
     if (sysrc_plugin_load_all() != 0) {
         console_log("plugin registry full");
         return CON_FAIL;
     }
+    console_log("plugins loaded");
     if (service_load_all() != 0) {
         console_log("no service units found in the initramfs");
         return CON_FAIL;
     }
+    console_log("units loaded");
+    console_log("running boot hooks");
     {
-        /* example of configfs: check_line("config", "header") */
+        /* configfs helper example: check_line("config", "header") */
         const char *header = check_line("config", "header");
 
         if (header) {
@@ -47,10 +54,13 @@ int sysrc_start(void)
 
     if (!g_sysrc_ready && sysrc_init() != CON_GRANT)
         return CON_FAIL;
+    console_log("starting units");
     failed = service_start_default();
     if (failed)
         klibc.printf("sysrc: %d service(s) failed (rescue target active)\n", failed);
-    return CON_GRANT; /* boot continues through the initram getty */
+    else
+        console_log("service graph complete");
+    return CON_GRANT; /* boot continues by resuming the /init task */
 }
 
 int sysrc_status(void)
@@ -58,13 +68,26 @@ int sysrc_status(void)
     return service_count();
 }
 
-int takeover(void)
+/* Task entry point: created as PID 1 by initram_getty_init().  Must never
+ * return - the synthetic iretq frame has no caller to return to. */
+void sysrc_task_main(void)
 {
-    int rc;
-
+    console_set_sysrc_theme();
     console_log("process has started <sysrc>");
-    rc = console_ret(sysrc_init());
-    if (rc != CON_GRANT)
-        return rc;
-    return console_ret(sysrc_start());
+    if (console_ret(sysrc_init()) != CON_GRANT) {
+        console_log("sysrc init failed");
+        task_exit(CON_FAIL);
+    }
+    console_log("starting service graph");
+    if (console_ret(sysrc_start()) != CON_GRANT) {
+        console_log("sysrc start failed");
+        task_exit(CON_FAIL);
+    }
+    sysrc_plugin_dispatch(SYSRC_HOOK_SHUTDOWN, 0);
+    console_log("handing off to /init");
+    initram_start_init();
+    console_log("sysrc handoff complete");
+    task_exit(CON_GRANT);
+    for (;;)
+        asm volatile ("sti; hlt"); /* unreachable */
 }

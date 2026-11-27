@@ -2,3 +2,7 @@
 audit=1
 perm_gate=1
 recovery=1
+trace=1
+xc_validate=1
+bootargs=1
+status=1

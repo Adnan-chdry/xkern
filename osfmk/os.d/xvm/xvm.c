@@ -5,12 +5,15 @@
 #include "io.h"
 #include "std.h"
 #include "../compat.h"
+#include "init_ram_getty.h"
 
-static struct xvm_vm g_xvm;
+/* One VM per task: the shell (PID 2) can spawn app tasks without the child
+ * clobbering the parent's interpreter state. */
+static struct xvm_vm g_xvm_slots[PROC_MAX_TASKS];
 
 void xvm_init(void)
 {
-	memset(&g_xvm, 0, sizeof(g_xvm));
+	memset(g_xvm_slots, 0, sizeof(g_xvm_slots));
 	xvm_io_init();
 	xvm_std_init();
 }
@@ -18,15 +21,21 @@ void xvm_init(void)
 s32 xvm_exec(const u8 *buf, u32 sz)
 {
 	struct xvm_chunk chunk;
+	struct xvm_vm *vm;
+	u32 pid;
 	s32 r;
 
 	if (xvm_load(&chunk, buf, sz) != 0)
 		return XVM_ERR;
 
-	memset(&g_xvm, 0, sizeof(g_xvm));
-	g_xvm.c = &chunk;
-	g_xvm.ip = chunk.code + chunk.entry;
-	g_xvm.sp = 0;
+	pid = g_cur_task ? g_cur_task->pid : 0;
+	if (pid >= PROC_MAX_TASKS)
+		pid = 0;
+	vm = &g_xvm_slots[pid];
+	memset(vm, 0, sizeof(*vm));
+	vm->c = &chunk;
+	vm->ip = chunk.code + chunk.entry;
+	vm->sp = 0;
 
 	if (chunk.entry > chunk.code_len) {
 		klibc.printf("xvm: entry %u beyond code %u\n",
@@ -44,11 +53,11 @@ s32 xvm_exec(const u8 *buf, u32 sz)
 					xvm_free(&chunk);
 					return XVM_ERR;
 				}
-				g_xvm.call_depth = 1;
-				g_xvm.calls[0].base = 0;
-				g_xvm.calls[0].locals = chunk.func_locals[i];
-				g_xvm.calls[0].return_ip = 0;
-				g_xvm.sp = chunk.func_locals[i];
+				vm->call_depth = 1;
+				vm->calls[0].base = 0;
+				vm->calls[0].locals = chunk.func_locals[i];
+				vm->calls[0].return_ip = 0;
+				vm->sp = chunk.func_locals[i];
 				break;
 			}
 		}
@@ -58,7 +67,7 @@ s32 xvm_exec(const u8 *buf, u32 sz)
 		}
 	}
 
-	r = xvm_run(&g_xvm);
+	r = xvm_run(vm);
 	xvm_free(&chunk);
 	return r;
 }

@@ -12,7 +12,9 @@
 #include "paging.h"
 #include "elf.h"
 #include "klibc.h"
+#include "boot.h"
 #include <kernel.config>
+#include <sysrc.h>
 #include "types.h"
 
 static u8 *g_initrd_addr;
@@ -90,43 +92,31 @@ int initram_unpack(struct ramfs *fs)
     return 0;
 }
 
-int initram_getty_init(struct ramfs *fs)
+static struct task *g_init_task;
+
+/* Create (but do not run) the /init task.  sysrc, PID 1, resumes it when the
+ * service graph is up, so the very first real process is always sysrc. */
+struct task *initram_spawn_init(struct ramfs *fs)
 {
-    struct task *idle;
     struct task *init_task;
     struct ramfs_file *init_file;
-    void (*init_main)(void);
-    void *init_arg = 0;
-
-    script_set_fs(fs);
-    if (initram_unpack(fs) != 0)
-        return -1;
-
-    idle = task_create("idle", idle_main, 0);
-    if (!idle) {
-        klog("initram", "idle task create failed");
-        panic("{init} task_create(idle) failed");
-        return -1;
-    }
 
     init_file = ramfs_lookup(fs, "/init");
     if (init_file && elf_valid(init_file->data, init_file->size)) {
         u32 entry;
 
-        init_task = spawn_task("/init","0");
-        //init_task = task_alloc("init", 0);
+        init_task = spawn_task("/init", "/init");
         if (!init_task) {
             klog("initram", "init task create failed");
             panic("{init} no_task()");
-            return -1;
+            return 0;
         }
-
         if (elf_load_pd(init_task->cr3, init_file->data, init_file->size,
                         &entry, 0, 0) != 0) {
             klog("initram", "failed to load /init ELF");
             init_task->state = TASK_ZOMBIE;
-            panic("{init}elf_load_pd() failed");
-            return -1;
+            panic("{init} elf_load_pd() failed");
+            return 0;
         }
         {
             u32 argc, argv;
@@ -139,22 +129,60 @@ int initram_getty_init(struct ramfs *fs)
         struct script_task_data *init_data = script_task_data_new();
 
         if (!init_data)
-            return -1;
+            return 0;
         klibc.strncpy(init_data->path, "/init", RAMFS_NAME_MAX - 1);
         init_data->path[RAMFS_NAME_MAX - 1] = '\0';
-        init_main = script_task_main;
-        init_arg = init_data;
-
-        init_task = task_create("init", init_main, init_arg);
+        init_task = task_create("init", script_task_main, init_data);
         if (!init_task) {
             klog("initram", "init task create failed");
             panic("{init} task_create(init) failed");
-            return -1;
+            return 0;
         }
     }
 
-    klog("initram", "booting scheduler, init pid 1");
-    sched_boot(idle);
+    /* PID 2 is the interactive console: kernel logs stay on screen 1. */
+    init_task->console = 2;
+    task_pause(init_task);
+    g_init_task = init_task;
+    return init_task;
+}
+
+void initram_start_init(void)
+{
+    console_switch_screen(2);
+    task_resume(g_init_task);
+}
+
+int initram_getty_init(struct ramfs *fs)
+{
+    struct task *idle;
+    struct task *sysrc_task;
+
+    script_set_fs(fs);
+    if (initram_unpack(fs) != 0)
+        return -1;
+
+    /* Slot 0 is the idle task (never picked by the round robin). */
+    idle = task_create("idle", idle_main, 0);
+    if (!idle) {
+        klog("initram", "idle task create failed");
+        panic("{init} task_create(idle) failed");
+        return -1;
+    }
+
+    /* sysrc is the first real process: PID 1. */
+    sysrc_task = task_create("sysrc", sysrc_task_main, 0);
+    if (!sysrc_task || sysrc_task->pid != 1) {
+        klog("initram", "sysrc must be pid 1");
+        panic("{init} sysrc task create failed");
+        return -1;
+    }
+
+    if (!initram_spawn_init(fs))
+        return -1;
+
+    klog("initram", "booting scheduler, sysrc pid 1");
+    sched_boot(idle); /* never returns */
 
     for (;;)
         asm volatile ("sti; hlt");
