@@ -1,6 +1,7 @@
 /* apprt app - validate the bundle, load its entry, run it on the xvm. */
 
 #include "apprt.h"
+#include "size_fmt.h"
 #include "../compat.h"
 #include "../xvm/vm.h"
 #include "init_ram_getty.h"
@@ -29,8 +30,13 @@ int apprt_app_run(const char *appdir)
 	if (apprt_load_xa(cfg.main_path, &img, &sz) != 0)
 		return -1;
 
-	klibc.printf("apprt: running %s (%s mode, %u bytes)\n",
-		     cfg.main_path, cfg.mode, sz);
+	{
+		char size[24];
+
+		size_string(sz, size, sizeof(size));
+		klibc.printf("apprt: running %s (%s mode, %s)\n",
+			     cfg.main_path, cfg.mode, size);
+	}
 	r = xvm_exec(img, sz);
 	if (r == XVM_ERR)
 		klibc.printf("apprt: %s: bad image\n", appdir);

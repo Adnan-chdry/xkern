@@ -3,6 +3,7 @@
 #include "paging.h"
 #include "acpi/acpi.h"
 #include "klog.h"
+#include "size_fmt.h"
 #include "pic.h"
 #include "idt.h"
 
@@ -195,8 +196,12 @@ void smp_init(void)
                 break;
             }
         }
-        if (ok)
-            klog("smp", "trampoline verified OK (%llu bytes)", len);
+        if (ok) {
+            char size[24];
+
+            size_string(len, size, sizeof(size));
+            klog("smp", "trampoline verified OK (%s)", size);
+        }
     }
 
     /* clear debug marker area */

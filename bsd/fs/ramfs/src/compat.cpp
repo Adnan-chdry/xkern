@@ -1,5 +1,6 @@
 #include "include/ramfs_compat.h"
 #include "include/ramfs.hpp"
+#include "size_fmt.h"
 
 static struct ramfs s_compat_fs;
 
@@ -52,8 +53,9 @@ void ramfs_list(struct ramfs *fs)
     (void)fs;
     klog("ramfs", "ramfs: %u files", s_compat_fs.count);
     for (int i = 0; i < s_compat_fs.count; i++) {
-        klog("ramfs", "  /%s (%u bytes)",
-             s_compat_fs.files[i].name, s_compat_fs.files[i].size);
+        char size[24];
+        size_string(s_compat_fs.files[i].size, size, sizeof(size));
+        klog("ramfs", "  /%s (%s)", s_compat_fs.files[i].name, size);
     }
 }
 

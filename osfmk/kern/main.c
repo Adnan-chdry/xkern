@@ -12,6 +12,7 @@
 #include "litter.h"
 #include "klibc.h"
 #include "game.h"
+#include "size_fmt.h"
 #include "pizza.h"
 #include "doom.h"
 #include "xrecovery.h"
@@ -126,11 +127,21 @@ void kernel_main(u64 mbi_phys)
 
         aes_init(&enc, CIPHER_AES_256, MODE_CBC, aes_key, 32, aes_iv, 16);
         ct_len = aes_encrypt(&enc, msg, sizeof(msg) - 1, ct, sizeof(ct));
-        klibc.printf("[crypto] AES encrypt done: %u bytes\n", ct_len);
+        {
+            char size[24];
+
+            size_string(ct_len, size, sizeof(size));
+            klibc.printf("[crypto] AES encrypt done: %s\n", size);
+        }
 
         aes_init(&dec, CIPHER_AES_256, MODE_CBC, aes_key, 32, aes_iv, 16);
         pt_len = aes_decrypt(&dec, ct, ct_len, pt, sizeof(pt));
-        klibc.printf("[crypto] AES decrypt done: %u bytes\n", pt_len);
+        {
+            char size[24];
+
+            size_string(pt_len, size, sizeof(size));
+            klibc.printf("[crypto] AES decrypt done: %s\n", size);
+        }
 
         if (pt_len == sizeof(msg) - 1 && memcmp(pt, msg, pt_len) == 0)
             klibc.printf("[crypto] AES-256-CBC round-trip OK\n");

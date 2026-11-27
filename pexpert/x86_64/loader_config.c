@@ -400,7 +400,7 @@ static void cmd_info(void)
     if (g_mbi->flags & MULTIBOOT_BOOTLOADER_NAME)
         lprintf("bootloader : %s\n", (const char *)g_mbi->boot_loader_name);
     if (g_mbi->flags & MULTIBOOT_MEM_INFO) {
-        lprintf("memory     : lower %u KiB, upper %u KiB\n",
+        lprintf("memory     : lower %u KB, upper %u KB\n",
                 g_mbi->mem_lower, g_mbi->mem_upper);
     }
     if (g_mbi->flags & MULTIBOOT_CMDLINE)

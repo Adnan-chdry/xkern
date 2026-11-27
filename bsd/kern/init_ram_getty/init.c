@@ -13,6 +13,7 @@
 #include "elf.h"
 #include "klibc.h"
 #include "boot.h"
+#include "size_fmt.h"
 #include <kernel.config>
 #include <sysrc.h>
 #include "types.h"
@@ -51,8 +52,13 @@ int initram_collect(struct multiboot_info *mbi, struct ramfs *fs)
     g_initrd_size = (u32)(mods[0].mod_end - mods[0].mod_start);
     g_initrd_present = 1;
 
-    klog("initram", "initrd module %u bytes at 0x%llx",
-         g_initrd_size, (unsigned long long)(uintptr_t)g_initrd_addr);
+    {
+        char size[24];
+
+        size_string(g_initrd_size, size, sizeof(size));
+        klog("initram", "initrd module %s at 0x%llx",
+             size, (unsigned long long)(uintptr_t)g_initrd_addr);
+    }
     return 0;
 }
 

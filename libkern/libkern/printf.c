@@ -1,4 +1,5 @@
 #include "printf.h"
+#include "size_fmt.h"
 #include "vga.h"
 #include "multiboot.h"
 #include "serial.h"
@@ -16,6 +17,20 @@ static void print_str(char **buf, u32 *pos, u32 n, const char *s);
 static void print_num64(char **buf, u32 *pos, u32 n, unsigned long long val64, int base, int upper, int sign, int width, int zero);
 
 static void print_float(char **buf, u32 *pos, u32 n, double value, int prec, int width, int zero, int plus, int space);
+
+/* User-facing sizes are shown in KB/MB instead of raw byte counts. */
+void size_string(u64 bytes, char *buf, u32 cap)
+{
+    const u64 kb = 1024ull;
+    const u64 mb = 1024ull * 1024ull;
+
+    if (!buf || cap < 2)
+        return;
+    if (bytes >= mb)
+        snprintf(buf, cap, "%u MB", (u32)((bytes + mb - 1) / mb));
+    else
+        snprintf(buf, cap, "%u KB", (u32)((bytes + kb - 1) / kb));
+}
 
 /* Sysrc log styling.  The takeover flag is armed by sysrc itself; the
  * per-call flag is set only around console_log() so unrelated printf() /

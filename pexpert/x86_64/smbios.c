@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include "klibc.h"
 #include "klog.h"
+#include "size_fmt.h"
 
 
 #define SMBIOS_SCAN_START  0x000F0000UL
@@ -525,8 +526,12 @@ void smbios_print(const struct smbios_info *info)
     klog("smbios", "Table Address   : 0x%llx",
            (unsigned long long)info->table_address);
 
-    klog("smbios", "Table Length    : %u bytes",
-           info->table_length);
+    {
+        char size[24];
+
+        size_string(info->table_length, size, sizeof(size));
+        klog("smbios", "Table Length    : %s", size);
+    }
 
     if (!info->version3) {
         klog("smbios", "Structures      : %u",
