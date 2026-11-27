@@ -27,6 +27,7 @@ REQUIRED_HEADERS=(
     "include/idt.h"
     "include/io.h"
     "include/kernel.h"
+    "include/kernel.config"
     "include/limits.h"
     "include/logger.h"
     "include/multiboot.h"
@@ -101,6 +102,9 @@ REQUIRED_HEADERS=(
 
     "osfmk/kern/dinit.h"
     "osfmk/kern/panic.h"
+    "osfmk/sysrc/incs/sysrc.h"
+    "osfmk/sysrc/incs/service.h"
+    "osfmk/sysrc/incs/plugin.h"
     "osfmk/x86_64/cpu.h"
     "osfmk/x86_64/pit.h"
     "osfmk/x86_64/smp.h"
@@ -113,6 +117,7 @@ REQUIRED_HEADERS=(
     "pexpert/x86_64/multiboot2.h"
 
     "bsd/devfs/devfs.h"
+    "bsd/filesystems/configfs.h"
     "bsd/kern/elf/elf.h"
     "bsd/kern/init_ram_getty/init_ram_getty.h"
     "bsd/fs/ramfs/include/ramfs.hpp"

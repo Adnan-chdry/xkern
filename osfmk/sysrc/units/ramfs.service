@@ -1,0 +1,6 @@
+[Unit]
+Description=Unpack and publish the initramfs
+Target=sysinit
+After=boot-logo.service
+Type=oneshot
+ExecStart=true

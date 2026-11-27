@@ -3,6 +3,7 @@
 #include "ctype.h"
 #include "atkbd.h"
 #include "IOUSBFamily/hid/usbhid.h"
+#include <kernel.config>
 
 static int skip_ws(const char **s)
 {
@@ -178,8 +179,6 @@ int sscanf(const char *buf, const char *fmt, ...)
     return ret;
 }
 
-#include <kernel.config>
-
 int getchar(void)
 {
     #if PS2_HW==1
@@ -192,28 +191,49 @@ int getchar(void)
     return usb_getchar();
 }
 
-int scanf(const char *fmt, ...)
+/*
+ * scanf_input() returns the user's line itself, while scanf() keeps the
+ * standard "number of conversions" return value.  Callers that need the
+ * typed text (permission prompts, shell input, ...) must use scanf_input()
+ * instead of trying to read it back from scanf()'s return value.
+ */
+int scanf_input(char *buf, unsigned int cap)
 {
-    char line[256];
-    int i = 0;
+    unsigned int i = 0;
+
+    if (!buf || cap < 2)
+        return -1;
 
     for (;;) {
         int c = getchar();
-        if (c < 0) continue;
-        if (c == '\n' || c == '\r') break;
+
+        if (c < 0)
+            continue;
+        if (c == '\n' || c == '\r')
+            break;
         if (c == '\b' || c == 0x7F) {
-            if (i > 0) i--;
+            if (i > 0)
+                i--;
             continue;
         }
-        /* spaces and tabs are kept; the format decides how they split */
-        if (i < (int)sizeof(line) - 1)
-            line[i++] = (char)c;
+        if (i + 1 < cap)
+            buf[i++] = (char)c;
     }
-    line[i] = '\0';
+    buf[i] = '\0';
+    return (int)i;
+}
 
+int scanf(const char *fmt, ...)
+{
+    char line[SCANF_LINE_MAX];
     va_list ap;
+    int ret;
+
+    if (scanf_input(line, sizeof(line)) < 0)
+        return -1;
+
     va_start(ap, fmt);
-    int ret = vsscanf(line, fmt, ap);
+    ret = vsscanf(line, fmt, ap);
     va_end(ap);
     return ret;
 }

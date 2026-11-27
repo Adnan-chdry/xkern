@@ -95,6 +95,7 @@ struct script_task_data {
 /* init.c */
 int  initram_collect(struct multiboot_info *mbi, struct ramfs *fs);
 void initram_reserve(void);
+int  initram_unpack(struct ramfs *fs); /* unpack the initrd before sysrc runs */
 int  initram_getty_init(struct ramfs *fs);
 
 /* script.c - kernel direct, no int 0x80 */

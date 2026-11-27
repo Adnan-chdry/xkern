@@ -11,7 +11,8 @@ TARGET = pexpert/x86_64/xkern
 CFLAGS_COMMON = -m64 -ffreestanding -fno-pie -fno-stack-protector -Wall -Wextra -Wno-error \
          -Ilibkern/libkern -Iosfmk/kern -Iosfmk/x86_64 -Iosfmk/vm -Iosfmk/console \
          -Ipexpert/x86_64          -Ibsd/kern/init_ram_getty -Ibsd/kern/elf -Ibsd/devfs \
-         -Ibsd/fs/ramfs -Ibsd/fs/ramfs/include \
+         -Ibsd/fs/ramfs -Ibsd/fs/ramfs/include -Ibsd/filesystems \
+         -Iosfmk/sysrc -Iosfmk/sysrc/incs \
          -Ibsd/crypto \
          -Iiokit -Iiokit/IOStorageFamily -Iiokit/IOGraphicsFamily -Iiokit/IOHIDFamily \
          -Iiokit/IONetFamily \
@@ -148,10 +149,12 @@ include bsd/kern/elf/Makefile
 include bsd/devfs/Makefile
 include bsd/ext3/Makefile
 include bsd/fs/ramfs/Makefile
+include bsd/filesystems/Makefile
 include bsd/crypto/Makefile
 include osfmk/x86_64/acpi/Makefile
 include osfmk/dma/Makefile
 include osfmk/etc/Makefile
+include osfmk/sysrc/Makefile
 include osfmk/kern/firmware/Makefile
 
 # Add your C++ kernel feature objects here, e.g. CPP_OBJS = myfeature/foo.o
@@ -164,7 +167,7 @@ OBJS = $(BOOT_OBJS) $(LITTER_OBJS) $(CPU_OBJS) $(MEM_OBJS) $(DRV_OBJS) $(KERN_OB
        $(OSD_OBJS) \
        $(BSD_DEVFS_OBJS) \
         $(EXT3_OBJS) \
-        $(RAMFS_OBJS) \
+        $(RAMFS_OBJS) $(FSCONFIG_OBJS) \
         $(CRYPTO_OBJS) \
        $(ACPI_OBJS) \
        $(DMA_OBJS) \
@@ -252,7 +255,9 @@ devkits/gpukit/payload/install_payload.o: $(PAYLOAD_S) $(wildcard install.img)
 payload: $(PAYLOAD_S)
 	$(Q)echo "PAYLOAD refreshed (next 'make' embeds install.img in the kernel)"
 
-$(INITRAMFS): scripts/build_initramfs.sh tools/xc/xc-tool.py tools/xc/xc.py tools/xc/examples/hello.xc
+$(INITRAMFS): scripts/build_initramfs.sh tools/xc/xc-tool.py tools/xc/xc.py tools/xc/examples/hello.xc \
+               $(wildcard osfmk/sysrc/units/*.service) osfmk/sysrc/units.list \
+               $(wildcard osfmk/sysrc/config/*)
 	$(Q)echo "RDISK   $@"
 	$(Q)scripts/build_initramfs.sh
 

@@ -9,9 +9,7 @@
 #include "udp.h"
 #include "ipv4.h"
 #include "klog.h"
-
-#define DHCP_PORT_SERVER 67
-#define DHCP_PORT_CLIENT 68
+#include <kernel.config>
 
 #define DHCPDISCOVER 1
 #define DHCPOFFER    2
@@ -172,7 +170,7 @@ static void dhcp_rx(u32 src_ip, u16 sport, const void *data, u32 len)
              net_ipv4_str(yiaddr, (char[16]){0}));
         dhcp_send(DHCPREQUEST, dh_offer_ip, srv);
         dh_state = DH_REQUESTING;
-        dh_next_try_ms = tsc_ms() + 4000;
+        dh_next_try_ms = tsc_ms() + DHCP_RETRY_MS;
     }
     else if (dh_state == DH_REQUESTING && type == DHCPACK) {
         g_net_ip = yiaddr ? yiaddr : dh_offer_ip;
@@ -198,10 +196,10 @@ void dhcp_poll(void)
     if (dh_state == DH_DISCOVERING) {
         //klog("net.dhcp", "sending DISCOVER");
         dhcp_send(DHCPDISCOVER, 0, 0);
-        dh_next_try_ms = now + 4000;
+        dh_next_try_ms = now + DHCP_RETRY_MS;
     } else if (dh_state == DH_REQUESTING) {
         //klog("net.dhcp", "sending REQUEST");
         dhcp_send(DHCPREQUEST, dh_offer_ip, dh_srv_id);
-        dh_next_try_ms = now + 4000;
+        dh_next_try_ms = now + DHCP_RETRY_MS;
     }
 }

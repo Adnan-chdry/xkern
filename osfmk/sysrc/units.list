@@ -1,0 +1,19 @@
+# One unit per line. sysrc reads this from /etc/systemd/system/units.list.
+boot-logo.service
+console.service
+ramfs.service
+crypto.service
+smbios.service
+pci.service
+usb.service
+storage.service
+hid.service
+hw-report.service
+network.service
+procfs.service
+init-app.service
+second-app.service
+getty.service
+desktop.service
+rescue.service
+shell.service

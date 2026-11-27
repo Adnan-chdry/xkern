@@ -12,6 +12,7 @@ struct klibc {
     int (*putchar)(int c);
     int (*puts)(const char *s);
     int (*getchar)(void);
+    int (*scanf_input)(char *buf, unsigned int cap);
     int (*scanf)(const char *fmt, ...);
     int (*sscanf)(const char *buf, const char *fmt, ...);
 

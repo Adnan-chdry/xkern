@@ -1,0 +1,4 @@
+# sysrc plugins compiled into the kernel (0 = disabled, 1 = enabled)
+audit=1
+perm_gate=1
+recovery=1

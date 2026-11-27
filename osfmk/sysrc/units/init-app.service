@@ -1,0 +1,8 @@
+[Unit]
+Description=XC init application
+Target=multi-user
+After=procfs.service network.service
+Perm=CON_RUN_APP
+OnFailure=rescue.service
+Type=app
+ExecStart=app /Applications/init.app

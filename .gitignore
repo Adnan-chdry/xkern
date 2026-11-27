@@ -4,8 +4,14 @@
 *.o
 *.d
 *.iso
+*.cpio
 OUT
 kver
+pexpert/x86_64/xkern
+osfmk/x86_64/trampoline.bin
+initrd_stage/
+devkits/gpukit/payload/
+osfmk/kern/version.c
 
 # Python caches
 __pycache__/

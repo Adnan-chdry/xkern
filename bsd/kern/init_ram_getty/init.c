@@ -18,6 +18,7 @@
 static u8 *g_initrd_addr;
 static u32 g_initrd_size;
 static int g_initrd_present;
+static int g_initrd_unpacked;
 
 
 static const char g_default_init[] =
@@ -69,26 +70,37 @@ void list(struct ramfs *fs){
     else if(RAMFS_LIST==0){ klog("ramfs","bsd/kern/init_ram_getty/init.c + ramfs_list(DISABLED"); }
 }
 
+int initram_unpack(struct ramfs *fs)
+{
+    if (g_initrd_unpacked)
+        return 0;
+
+    if (!g_initrd_present || !valid_cpio_magic((char *)g_initrd_addr)) {
+        klog("initram", "no initrd,panic()");
+        panic("no_init()");
+        return -1;
+    }
+    if (cpio_unpack(g_initrd_addr, g_initrd_size, fs) != 0) {
+        klog("initram", "initrd is not a valid cpio archive");
+        panic("init use proper build method");
+        return -1;
+    }
+    g_initrd_unpacked = 1;
+    list(fs);
+    return 0;
+}
+
 int initram_getty_init(struct ramfs *fs)
 {
     struct task *idle;
     struct task *init_task;
     struct ramfs_file *init_file;
     void (*init_main)(void);
-    void *init_arg = 0;    script_set_fs(fs);
+    void *init_arg = 0;
 
-    if (g_initrd_present && valid_cpio_magic((char *)g_initrd_addr)) {
-        if (cpio_unpack(g_initrd_addr, g_initrd_size, fs) == 0) {
-            list(fs);
-        } else {
-            klog("initram", "initrd is not a valid cpio archive");
-            panic("init use proper build method");
-            return -1;
-        }
-    } else {
-        klog("initram", "no initrd,panic()");
-        panic("no_init()");
-    }
+    script_set_fs(fs);
+    if (initram_unpack(fs) != 0)
+        return -1;
 
     idle = task_create("idle", idle_main, 0);
     if (!idle) {

@@ -13,6 +13,7 @@ struct klibc klibc = {
     .putchar   = putchar,
     .puts      = puts,
     .getchar   = getchar,
+    .scanf_input = scanf_input,
     .scanf     = scanf,
     .sscanf    = sscanf,
 

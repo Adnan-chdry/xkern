@@ -25,6 +25,7 @@
 #include "crypto/crypto_hash.h"
 #include "crypto/crypto_cipher.h"
 #include "../userDEMO.h"
+#include <sysrc.h>
 
 extern sh_main();
 extern void smp_init(void);
@@ -95,6 +96,8 @@ void kernel_main(u64 mbi_phys)
     restore_console0();
     acpi_init();
     initram_reserve();
+    /* sysrc reads unit files from the initramfs, so unpack it first. */
+    initram_unpack(ramfs_get());
     pic_init();
     idt_init();
     smp_init();
@@ -193,11 +196,13 @@ __init(){
     #if KERNEL_PANIC_TEST==1
     panic("kernel panic testing not fatal");
     #endif
-    #include "../etc/sysrc/osperm.table"
-    if (takeover()==CON_GRANT){
-    initram_getty_init(&g_initram_fs);
-    } else{
-        klog("sysrc","got permisson number %d",takeover());
+    {
+        int sysrc_result = takeover();
+
+        if (sysrc_result == CON_GRANT)
+            initram_getty_init(ramfs_get());
+        else
+            klog("sysrc", "boot denied, permission result %d", sysrc_result);
     }
     #endif //usb debugs
 }

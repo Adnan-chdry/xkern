@@ -1,0 +1,8 @@
+[Unit]
+Description=Network stack and DHCP client
+Target=multi-user
+After=hw-report.service
+Perm=CON_GET_NET
+OnFailure=rescue.service
+Type=oneshot
+ExecStart=true

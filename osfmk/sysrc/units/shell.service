@@ -1,0 +1,7 @@
+[Unit]
+Description=Kernel shell task
+Target=multi-user
+After=getty.service
+ConditionPerm=CON_GET_KEYBOARD
+Type=oneshot
+ExecStart=true
