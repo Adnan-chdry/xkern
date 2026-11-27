@@ -30,6 +30,7 @@ REQUIRED_HEADERS=(
     "include/limits.h"
     "include/logger.h"
     "include/multiboot.h"
+    "include/mmio.h"
     "include/paging.h"
     "include/pic.h"
     "include/pmm.h"

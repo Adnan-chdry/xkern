@@ -18,8 +18,12 @@
 #include "string.h"
 #include "klibc.h"
 #include "version.h"
+#include <kernel.config>
+#include "../etc/build_info_hw_wise.h"
+
 
 #define PANIC_MAX_BACKTRACE 16
+#define __PANIC_RESULT -9999
 
 
 struct panic_gdtr {
@@ -145,7 +149,7 @@ static void panic_page_tables(u64 fault_addr)
     klibc.printf("Indexes: PML4=%lu PDPT=%lu PD=%lu PT=%lu\n",
                  a, b, c, d);
 
-    klibc.printf("PML4E[0..7]:\n");
+    klibc.printf("PML4E<0..7>:\n");
 
     for (u64 i = 0; i < 8; i++) {
         klibc.printf("  PML4E[%lu] = <0x%016lx>",
@@ -160,7 +164,7 @@ static void panic_page_tables(u64 fault_addr)
 
     if (!(pml4e & 1)) {
         klibc.printf(
-            "  PML4[%lu] not present - CR2 region unmapped\n",
+            "  PML4<%lu> not present - CR2 region unmapped\n",
             a);
         return;
     }
@@ -169,7 +173,7 @@ static void panic_page_tables(u64 fault_addr)
 
     u64 pdpte = pdpt[b];
 
-    klibc.printf("  PDPTE[%lu] = <0x%016lx>",
+    klibc.printf("  PDPTE<%lu> = <0x%016lx>",
                  b, pdpte);
 
     print_pte_reason(pdpte, "PDPTE");
@@ -177,7 +181,7 @@ static void panic_page_tables(u64 fault_addr)
     klibc.printf("\n");
 
     if (!(pdpte & 1)) {
-        klibc.printf("  PDPT[%lu] not present\n", b);
+        klibc.printf("  PDPT<%lu> not present\n", b);
         return;
     }
 
@@ -194,7 +198,7 @@ static void panic_page_tables(u64 fault_addr)
 
     u64 pde = pd[c];
 
-    klibc.printf("  PDE[%lu] = <0x%016lx>",
+    klibc.printf("  PDE<%lu> = <0x%016lx>",
                  c, pde);
 
     print_pte_reason(pde, "PDE");
@@ -202,7 +206,7 @@ static void panic_page_tables(u64 fault_addr)
     klibc.printf("\n");
 
     if (!(pde & 1)) {
-        klibc.printf("  PDE[%lu] not present\n", c);
+        klibc.printf("  PDE<%lu> not present\n", c);
         return;
     }
 
@@ -219,7 +223,7 @@ static void panic_page_tables(u64 fault_addr)
 
     u64 pte = pt[d];
 
-    klibc.printf("  PTE[%lu] = <0x%016lx>",
+    klibc.printf("  PTE<%lu> = <0x%016lx>",
                  d, pte);
 
     print_pte_reason(pte, "PTE");
@@ -228,18 +232,16 @@ static void panic_page_tables(u64 fault_addr)
 
     if (!(pte & 1)) {
         klibc.printf(
-            "  PTE[%lu] not present - CR2 is unmapped\n",
+            "  PTE<%lu> not present - CR2 is unmapped\n",
             d);
     }
 }
 
-
-/* ------------------------------------------------------------------ */
-/*  panic                                                             */
-/* ------------------------------------------------------------------ */
-
-void panic(const char *msg)
+int panic(const char *msg)
 {
+    framebuffer_clear(0x000000);
+    print_config();
+    asm volatile("cli");
     /*cpu related routines*/
     cpu_info_t cpu;
     cpu_get_info(&cpu);
@@ -257,10 +259,13 @@ void panic(const char *msg)
 
     klibc.printf("panic(cpu 0 caller <0x%016lx>): %s\n",
                  (unsigned long)caller, msg ? msg : "?");
-
+    #if PANIC_BACKTRACE==1
     panic_backtrace();
+    #endif
+    #if PANIC_E820==1
     e820_print();
-
+    #endif
+#if PANIC_CPU_STATE == 1
     {
         struct panic_gdtr gdtr = {0, 0}, idtr_l = {0, 0};
         u64 cr0, rflags;
@@ -277,29 +282,29 @@ void panic(const char *msg)
         klibc.printf("  IDT base = <0x%016llx> limit = <0x%04x>\n",
                      (unsigned long long)idtr_l.base, idtr_l.limit);
     }
-
+#endif
     klibc.printf("IRQs in service: master=<0x%02x> slave=<0x%02x>\n", irq_m, irq_s);
-
+    #if PANIC_PAGE_TABLE==1
     panic_page_tables(read_cr2());
-
+    #endif
     klibc.printf("BSD process name corresponding to current thread: %s\n",
                  (t && t->name[0]) ? t->name : "Unknown");
 
-    klibc.printf("OS version: %s\n", osrelease);
-    klibc.printf("Kernel version: %s\n", version);
+    klibc.printf("kernel version: %s\n", kernrelease);
+    klibc.printf("build salt: %s\n", version);
     klibc.printf("proccesor <%s::%s>\n",cpu.vendor,cpu.name);
-    klibc.printf("kArch: %s\n",arch);
-    klog_lvl(KLOG_EMERG, "kernel", "panic: %s - system halted", msg ? msg : "?");
+    klibc.printf("Arch: %s\n",arch);
+    klog_lvl("kernel", "panic: %s || system halted", msg ? msg : "?");
 
     /* push the console fully to the bottom before execution stops */
     if (lv_console_active())
         lv_console_settle();
-    lvgl_panic(msg);
     tsc_disable();                          /* no timestamps past this point */
 
     for (;;)
-        asm volatile ("cli");
-        asm volatile ("hlt");
+    asm volatile ("cli");
+    asm volatile ("hlt");
+    return __PANIC_RESULT;
 }
 
 void exc_page_fault(u64 eip, u64 cr2)

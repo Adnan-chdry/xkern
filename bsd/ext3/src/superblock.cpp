@@ -20,14 +20,14 @@ int Superblock::read(class Disk &disk)
 {
     u8 buf[1024];
     if (disk.read_sectors(2, 2, buf) != 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "superblock: failed to read from disk");
+        klog_lvl(  "bsd.ext3", "superblock: failed to read from disk");
         return -1;
     }
 
     memcpy(&m_sb, buf, sizeof(m_sb));
 
     if (m_sb.s_magic != EXT3_MAGIC) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "superblock: bad magic 0x%x (expected 0x%x)",
+        klog_lvl(  "bsd.ext3", "superblock: bad magic 0x%x (expected 0x%x)",
                  m_sb.s_magic, EXT3_MAGIC);
         m_valid = false;
         return -1;

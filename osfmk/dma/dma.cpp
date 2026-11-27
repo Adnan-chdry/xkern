@@ -8,6 +8,7 @@ extern "C" {
 }
 
 #include <cstddef>
+#include <limits>
 
 #define MOD kerndma;
 
@@ -18,11 +19,31 @@ namespace {
 
 static bool g_dma_ready = false;
 
+static u32 cache_line_size()
+{
+    u32 eax = 1, ebx, ecx, edx;
+    asm volatile ("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    if (!(edx & (1U << 19)))
+        return 0;
+    (void)ecx;
+    u32 line = ((ebx >> 8) & 0xFF) * 8;
+    return line ? line : 64;
+}
+
 static void cache_flush_range(u64 base, usize size)
 {
-    for (usize off = 0; off < size; off += 64)
-        asm volatile ("clflush (%0)" : : "r"(base + off) : "memory");
-    asm volatile ("mfence" ::: "memory");
+    if (size == 0)
+        return;
+    const u64 line = cache_line_size();
+    if (line == 0) {
+        asm volatile ("sfence" ::: "memory");
+        return;
+    }
+    const u64 start = base & ~(line - 1);
+    const u64 end = (base + size + line - 1) & ~(line - 1);
+    for (u64 addr = start; addr < end; addr += line)
+        asm volatile ("clflush (%0)" : : "r"(addr) : "memory");
+    asm volatile ("sfence" ::: "memory");
 }
 
 static u64 internal_virt_to_phys(const void *virt)
@@ -113,42 +134,26 @@ struct dma_buffer dma_alloc(usize size, usize align)
 {
     struct dma_buffer buf = {nullptr, 0, 0};
 
-    if (size == 0)
+    if (size == 0 || size > static_cast<usize>(-1) - (PAGE_SIZE - 1))
+        return buf;
+    if (align == 0)
+        align = PAGE_SIZE;
+    if ((align & (align - 1)) != 0)
         return buf;
 
-    usize pages = dma::align_up(size, PAGE_SIZE) / PAGE_SIZE;
-    usize alloc_size = pages * PAGE_SIZE;
-
-    if (align > PAGE_SIZE) {
-        for (u32 attempt = 0; attempt < 8; ++attempt) {
-            u64 first_phys = pmm_alloc();
-            if (!first_phys)
-                return buf;
-
-            if ((first_phys & (align - 1)) == 0) {
-                buf.phys = first_phys;
-                buf.virt = reinterpret_cast<void *>(first_phys);
-                buf.size = alloc_size;
-                for (usize i = 0; i < alloc_size; i += sizeof(u64))
-                    *reinterpret_cast<u64 *>(
-                        static_cast<u8 *>(buf.virt) + i) = 0;
-                return buf;
-            }
-            pmm_free(first_phys);
-        }
-    }
-
-    u64 phys = pmm_alloc();
+    usize alloc_size = (size + PAGE_SIZE - 1) & ~(static_cast<usize>(PAGE_SIZE) - 1);
+    usize pages = alloc_size / PAGE_SIZE;
+    if (pages > static_cast<usize>(0xFFFFFFFFU))
+        return buf;
+    u64 phys = pmm_alloc_contiguous(static_cast<u32>(pages), align);
     if (!phys)
         return buf;
 
     buf.phys = phys;
     buf.virt = reinterpret_cast<void *>(phys);
     buf.size = alloc_size;
-
     for (usize i = 0; i < alloc_size; i += sizeof(u64))
-        *reinterpret_cast<u64 *>(
-            static_cast<u8 *>(buf.virt) + i) = 0;
+        *reinterpret_cast<u64 *>(static_cast<u8 *>(buf.virt) + i) = 0;
 
     return buf;
 }
@@ -183,21 +188,21 @@ void dma_sync_for_device(const struct dma_buffer *buf)
 {
     if (!buf || !buf->virt)
         return;
-    cache_flush_range(buf->phys, buf->size);
+    cache_flush_range(reinterpret_cast<u64>(buf->virt), buf->size);
 }
 
 void dma_sync_for_cpu(const struct dma_buffer *buf)
 {
     if (!buf || !buf->virt)
         return;
-    cache_flush_range(buf->phys, buf->size);
+    cache_flush_range(reinterpret_cast<u64>(buf->virt), buf->size);
 }
 
 void dma_sync_bidirectional(const struct dma_buffer *buf)
 {
     if (!buf || !buf->virt)
         return;
-    cache_flush_range(buf->phys, buf->size);
+    cache_flush_range(reinterpret_cast<u64>(buf->virt), buf->size);
 }
 
 int dma_addr_ok(u64 phys, int width_64)

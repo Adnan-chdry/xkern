@@ -35,11 +35,18 @@ struct klibc klibc = {
 
     .atoi = atoi,
     .atol = atol,
+    .strtol = strtol,
+    .strtoul = strtoul,
+    .strtoll = strtoll,
+    .strtoull = strtoull,
     .abs  = abs,
     .labs = labs,
     .atof   = atof,
     .strtod = strtod,
     .strtof = strtof,
+    .malloc = malloc,
+    .free = free,
+    .calloc = calloc,
 
     .fabs  = fabs,
     .fmod  = fmod,

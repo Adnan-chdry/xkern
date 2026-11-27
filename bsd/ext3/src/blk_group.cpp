@@ -25,7 +25,7 @@ int BlockGroupDescriptorTable::read(class Disk &disk, const Superblock &sb)
     m_count = sb.groups_count();
 
     if (m_count == 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "blk_group: no block groups");
+        klog_lvl( "bsd.ext3", "blk_group: no block groups");
         return -1;
     }
 
@@ -36,7 +36,7 @@ int BlockGroupDescriptorTable::read(class Disk &disk, const Superblock &sb)
     u32 alloc_size = (table_size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     u64 addr = pmm_alloc();
     if (addr == 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "blk_group: out of memory");
+        klog_lvl( "bsd.ext3", "blk_group: out of memory");
         return -1;
     }
     m_table = (blk_group_disk *)addr;
@@ -46,7 +46,7 @@ int BlockGroupDescriptorTable::read(class Disk &disk, const Superblock &sb)
     u32 table_blocks = (table_size + m_block_size - 1) / m_block_size;
 
     if (disk.read_blocks(start_block, table_blocks, m_block_size, m_table) != 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "blk_group: failed to read descriptor table");
+        klog_lvl(  "bsd.ext3", "blk_group: failed to read descriptor table");
         pmm_free(addr);
         m_table = nullptr;
         return -1;

@@ -29,8 +29,8 @@ struct netdev_ops *g_netdev = NULL;
 
 /* developer registry hook: registered via io_service_register() */
 io_service_t ionet_service = {
-    .name = "com.xkern.net",
-    .desc = "e1000 NIC + ethernet/ARP/IPv4/ICMP/UDP/DHCP stack (polling)",
+    .name = "e1000",
+    .desc = "built for intel e1000;supports ipv4 and ipv6",
     .init = ionet_init,
     .exit = ionet_exit,
 };

@@ -1,3 +1,8 @@
+/*
+ * we are ditching ELF binaries properly creating our own custom format called XA
+ * XA=xecat (*2026)
+ */
+
 #include "init_ram_getty.h"
 #include "stdio.h"
 #include "string.h"
@@ -7,10 +12,13 @@
 #include "paging.h"
 #include "elf.h"
 #include "klibc.h"
+#include <kernel.config>
+#include "types.h"
 
 static u8 *g_initrd_addr;
 static u32 g_initrd_size;
 static int g_initrd_present;
+
 
 static const char g_default_init[] =
     "clear\n"
@@ -21,9 +29,9 @@ static const char g_default_init[] =
 
 static void idle_main(void)
 {
-    klibc.printf("[idle] pid 0 idle loop\n");
+    klog("xkern","running on idle");
     for (;;)
-        asm volatile ("sti; hlt");
+        asm volatile ("hlt");
 }
 
 int initram_collect(struct multiboot_info *mbi, struct ramfs *fs)
@@ -56,6 +64,11 @@ void initram_reserve(void)
     pmm_reserve((u64)(uintptr_t)g_initrd_addr, g_initrd_size);
 }
 
+void list(struct ramfs *fs){
+    if (RAMFS_LIST==1){ ramfs_list(fs);}
+    else if(RAMFS_LIST==0){ klog("ramfs","bsd/kern/init_ram_getty/init.c + ramfs_list(DISABLED"); }
+}
+
 int initram_getty_init(struct ramfs *fs)
 {
     struct task *idle;
@@ -66,10 +79,10 @@ int initram_getty_init(struct ramfs *fs)
 
     if (g_initrd_present && valid_cpio_magic((char *)g_initrd_addr)) {
         if (cpio_unpack(g_initrd_addr, g_initrd_size, fs) == 0) {
-            ramfs_list(fs);
+            list(fs);
         } else {
             klog("initram", "initrd is not a valid cpio archive");
-            panic("{init} use proper build method");
+            panic("init use proper build method");
             return -1;
         }
     } else {
@@ -88,7 +101,8 @@ int initram_getty_init(struct ramfs *fs)
     if (init_file && elf_valid(init_file->data, init_file->size)) {
         u32 entry;
 
-        init_task = task_alloc("init", 0);
+        init_task = spawn_task("/init","0");
+        //init_task = task_alloc("init", 0);
         if (!init_task) {
             klog("initram", "init task create failed");
             panic("{init} no_task()");
@@ -127,7 +141,7 @@ int initram_getty_init(struct ramfs *fs)
         }
     }
 
-    klog("initram", "booting scheduler, init = pid 1");
+    klog("initram", "booting scheduler, init pid 1");
     sched_boot(idle);
 
     for (;;)

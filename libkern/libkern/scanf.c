@@ -178,10 +178,14 @@ int sscanf(const char *buf, const char *fmt, ...)
     return ret;
 }
 
+#include <kernel.config>
+
 int getchar(void)
 {
+    #if PS2_HW==1
     int c = atkbd_pollchar();
     if (c >= 0) return c;
+    #endif //for the ps2 config
     extern void usb_check_event(void);
     usb_check_event();
     extern int usb_getchar(void);

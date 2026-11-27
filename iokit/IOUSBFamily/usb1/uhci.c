@@ -371,31 +371,50 @@ int uhci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
     u8 ep = p->ep;
     u8 ls = up->lowspeed ? TD_CTRL_LS : 0;
     int ret = -1;
+    struct usb_dma_map cmd_map = {0}, data_map = {0};
+    int cmd_mapped = 0, data_mapped = 0;
 
     struct uhci_td *first = NULL, *last = NULL, *prev = NULL;
     dma_addr_t cmd_dma = 0, data_dma = 0;
 
+    if (datasize < 0 || (datasize && !data))
+        return -1;
+
     if (cmd) {
         /* control: SETUP + optional DATA + STATUS */
-        cmd_dma = usb_dma_to_bus((void *)cmd);
-        usb_dma_cache_sync((void *)cmd, 8, USB_DMA_TO_DEVICE);
+        cmd_dma = usb_dma_map_single((void *)cmd, USB_CONTROL_SETUP_SIZE,
+                                     USB_DMA_TO_DEVICE, &cmd_map);
+        if (!cmd_dma)
+            return -1;
+        cmd_mapped = 1;
+    }
+    if (datasize) {
+        data_dma = usb_dma_map_single(data, (u32)datasize,
+                                      (dir & USB_DIR_IN)
+                                          ? USB_DMA_FROM_DEVICE
+                                          : USB_DMA_TO_DEVICE,
+                                      &data_map);
+        if (!data_dma) {
+            if (cmd_mapped)
+                usb_dma_unmap_single(&cmd_map);
+            return -1;
+        }
+        data_mapped = 1;
+    }
 
+    if (cmd) {
         struct uhci_td *s = uhci_alloc_td();
         if (!s)
-            return -1;
+            goto before_submit_fail;
         uhci_fill_td(s, TD_CTRL_ACTIVE | TD_CTRL_C_ERR(3) | ls,
-                     uhci_tok(dev, 0, 0, USB_PID_SETUP, 8), cmd_dma);
+                     uhci_tok(dev, 0, 0, USB_PID_SETUP,
+                              USB_CONTROL_SETUP_SIZE), cmd_dma);
         first = prev = s;
 
-        if (datasize > 0) {
-            data_dma = usb_dma_to_bus(data);
-            if (dir & USB_DIR_IN)
-                usb_dma_cache_inv(data, datasize);
-            else
-                usb_dma_cache_sync(data, datasize, USB_DMA_TO_DEVICE);
+        if (datasize) {
             struct uhci_td *d = uhci_alloc_td();
             if (!d)
-                return -1;
+                goto before_submit_fail;
             uhci_fill_td(d, TD_CTRL_ACTIVE | TD_CTRL_C_ERR(3) | ls |
                          TD_CTRL_SPD,
                          uhci_tok(dev, 0, 1,
@@ -409,7 +428,7 @@ int uhci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
         u8 status_pid = (dir & USB_DIR_IN) ? USB_PID_OUT : USB_PID_IN;
         struct uhci_td *st = uhci_alloc_td();
         if (!st)
-            return -1;
+            goto before_submit_fail;
         uhci_fill_td(st, TD_CTRL_ACTIVE | TD_CTRL_C_ERR(3) | ls |
                      TD_CTRL_IOC,
                      uhci_tok(dev, 0, 1, status_pid, 0), 0);
@@ -417,19 +436,13 @@ int uhci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
         last = st;
     } else {
         /* bulk: one or more DATA TDs */
-        data_dma = usb_dma_to_bus(data);
         int rem = datasize;
         int toggle = up->toggle;
         while (rem > 0) {
             int chunk = rem > p->maxpacket ? p->maxpacket : rem;
-            if (dir & USB_DIR_IN)
-                usb_dma_cache_inv(data + (datasize - rem), chunk);
-            else
-                usb_dma_cache_sync(data + (datasize - rem), chunk,
-                                   USB_DMA_TO_DEVICE);
             struct uhci_td *t = uhci_alloc_td();
             if (!t)
-                return -1;
+                goto before_submit_fail;
             uhci_fill_td(t, TD_CTRL_ACTIVE | TD_CTRL_C_ERR(3) | ls |
                          TD_CTRL_SPD,
                          uhci_tok(dev, ep, toggle,
@@ -450,7 +463,7 @@ int uhci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
     }
 
     if (!first || !last)
-        return -1;
+        goto before_submit_fail;
 
     uhci_push_td(first);
     if (first != last)
@@ -466,13 +479,22 @@ int uhci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
             klog("UHCI", "xfer error status %08x", last->status);
         else
             ret = 0;
-        if (dir & USB_DIR_IN)
-            usb_dma_cache_inv(data, datasize);
+        if (data_mapped)
+            usb_dma_unmap_single(&data_map);
+        if (cmd_mapped)
+            usb_dma_unmap_single(&cmd_map);
     }
 
     c->async_qh->element = UHCI_PTR_TERM;
     usb_dma_cache_sync(c->async_qh, sizeof(*c->async_qh), USB_DMA_TO_DEVICE);
     return ret;
+
+before_submit_fail:
+    if (data_mapped)
+        usb_dma_unmap_single(&data_map);
+    if (cmd_mapped)
+        usb_dma_unmap_single(&cmd_map);
+    return -1;
 }
 
 /****************************************************************

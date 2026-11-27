@@ -529,10 +529,6 @@ hw_report_scan (void)
   scan_serial ();
   scan_pci ();
   scan_network ();
-
-  /* 4. dump the final tree */
-  devfs_dump ();
-
+// use devfs_dump(); if want to list all the devices
   klog ("hw.report", "hw_report_scan() done");
 }
-

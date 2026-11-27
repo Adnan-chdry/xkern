@@ -42,13 +42,13 @@ int io_service_register(io_service_t *svc)
         return IOSVC_ERR;
 
     if (reg_count >= IO_SERVICE_MAX) {
-        klog_lvl(KLOG_ERR, "IOService", "registry full, cannot register %s",
+        klog_lvl(  "IOService", "registry full, cannot register %s",
                  svc->name);
         return IOSVC_E_FULL;
     }
 
     if (io_service_find(svc->name)) {
-        klog_lvl(KLOG_WARNING, "IOService", "%s already registered",
+        klog_lvl(  "IOService", "%s already registered",
                  svc->name);
         return IOSVC_E_DUP;
     }
@@ -101,7 +101,7 @@ int io_service_start(const char *name)
 
     rc = svc->init();
     if (rc != IOSVC_OK) {
-        klog_lvl(KLOG_ERR, "IOService", "%s init failed (%d)", name, rc);
+        klog_lvl(  "IOService", "%s init failed (%d)", name, rc);
         return rc;
     }
 

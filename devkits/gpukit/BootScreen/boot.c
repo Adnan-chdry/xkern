@@ -16,6 +16,7 @@
 #include "multiboot.h"
 #include "IOGraphicsFamily/fb.h"
 #include "lvgl.h"
+#include "litter.h"
 
 /* ===================================================================== */
 /*  State                                                                 */
@@ -24,43 +25,41 @@
 static int g_boot_phase;   /* 0 = splash, 1 = running, 2 = done */
 
 extern void multiboot2_parse(u64 mbi_phys, struct multiboot_info *out);
+extern const char *multiboot2_cmdline(u64 mbi_phys);
 extern void tsc_init(void);
 
 /* ===================================================================== */
 /*  Early framebuffer init (before kernel_main)                           */
 /* ===================================================================== */
 
-static void early_fb_init(u64 mbi_phys)
+static void early_fb_init(struct multiboot_info *mbi)
 {
-    struct multiboot_info mbi;
-    multiboot2_parse(mbi_phys, &mbi);
-
-    if (!(mbi.flags & MULTIBOOT_FRAMEBUFFER) ||
-        mbi.framebuffer_type == MULTIBOOT_FRAMEBUFFER_TYPE_EGA_TEXT ||
-        mbi.framebuffer_pitch == 0) {
+    if (!(mbi->flags & MULTIBOOT_FRAMEBUFFER) ||
+        mbi->framebuffer_type == MULTIBOOT_FRAMEBUFFER_TYPE_EGA_TEXT ||
+        mbi->framebuffer_pitch == 0) {
         klog("boot", "no framebuffer available, skipping splash");
         return;
     }
 
     framebuffer_init(
-        mbi.framebuffer_addr,
-        mbi.framebuffer_width,
-        mbi.framebuffer_height,
-        mbi.framebuffer_pitch,
-        mbi.framebuffer_bpp,
-        mbi.framebuffer_red_mask_size,
-        mbi.framebuffer_red_field_position,
-        mbi.framebuffer_green_mask_size,
-        mbi.framebuffer_green_field_position,
-        mbi.framebuffer_blue_mask_size,
-        mbi.framebuffer_blue_field_position
+        mbi->framebuffer_addr,
+        mbi->framebuffer_width,
+        mbi->framebuffer_height,
+        mbi->framebuffer_pitch,
+        mbi->framebuffer_bpp,
+        mbi->framebuffer_red_mask_size,
+        mbi->framebuffer_red_field_position,
+        mbi->framebuffer_green_mask_size,
+        mbi->framebuffer_green_field_position,
+        mbi->framebuffer_blue_mask_size,
+        mbi->framebuffer_blue_field_position
     );
 
     framebuffer_clear(0x000000);
 
     klog("boot", "early framebuffer: %ux%u %u bpp @ 0x%llx",
-         mbi.framebuffer_width, mbi.framebuffer_height,
-         mbi.framebuffer_bpp, (unsigned long long)mbi.framebuffer_addr);
+         mbi->framebuffer_width, mbi->framebuffer_height,
+         mbi->framebuffer_bpp, (unsigned long long)mbi->framebuffer_addr);
 }
 
 /* ===================================================================== */
@@ -85,7 +84,7 @@ void switch_console(void)
         return;   /* plymouth disabled — klog already on the active screen */
     lv_scr_load(g_console1);
     lv_obj_clean(g_console0);
-    klog("boot", "console0 -> console1 (splash dismissed)");
+    klog("boot", "console0 shifted to console1 (splash dismissed)");
 }
 
 void restore_console0(void)
@@ -118,10 +117,20 @@ static void create_console1(void)
 
 void boot_run(u64 mbi_phys)
 {
+    struct multiboot_info mbi;
+
+    /* GRUB's cmdline is the kernel's boot-option source.  Latch it before
+     * the full MBI parse so -nostdio silences even the parser's own logs. */
+    litter_init(multiboot2_cmdline(mbi_phys));
+    multiboot2_parse(mbi_phys, &mbi);
+
     klibc.printf("%s <%s>\n",version,arch);
     klog("boot", "config: logo %dx%d, spinner %dms arc %d deg",
          BOOT_LOGO_DISP_W, BOOT_LOGO_DISP_H,
          BOOT_SPINNER_TIME, BOOT_SPINNER_ARC);
+
+    if (litter_cmdline()[0])
+        klog("boot", "boot-args: %s", litter_cmdline());
 
     g_boot_phase = 0;
 
@@ -129,7 +138,7 @@ void boot_run(u64 mbi_phys)
     tsc_init();
 
     /* early framebuffer init so the splash has something to draw to */
-    early_fb_init(mbi_phys);
+    early_fb_init(&mbi);
 
     /* kick off background tasks */
     bg_tasks_init();
@@ -142,7 +151,7 @@ void boot_run(u64 mbi_phys)
     }
 
     /* build the plymouth splash on console0 (non-blocking) */
-    if (BOOT_ENABLE_PLYMOUTH) {
+    if (BOOT_ENABLE_PLYMOUTH && !litter_minimal()) {
         plymouth_run();
 
         /*

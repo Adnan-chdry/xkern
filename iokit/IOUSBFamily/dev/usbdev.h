@@ -23,6 +23,8 @@ enum usbdev_type {
     USBDEV_VENDOR,
 };
 
+#define USBDEV_ATTACH_IGNORED (-2)
+
 struct usbdev_entry {
     enum usbdev_type type;
     u8  bus;        /* USB_TYPE_XHCI / USB_TYPE_OHCI */

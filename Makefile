@@ -3,12 +3,11 @@ TYPE=TEST
 OS=XOS
 Q = @
 
-BX = aptic/buildx/buildx
 CC = gcc
 STRIP = strip
 AS = nasm
 LD = ld
-TARGET = build/xkern
+TARGET = pexpert/x86_64/xkern
 CFLAGS_COMMON = -m64 -ffreestanding -fno-pie -fno-stack-protector -Wall -Wextra -Wno-error \
          -Ilibkern/libkern -Iosfmk/kern -Iosfmk/x86_64 -Iosfmk/vm -Iosfmk/console \
          -Ipexpert/x86_64          -Ibsd/kern/init_ram_getty -Ibsd/kern/elf -Ibsd/devfs \
@@ -17,7 +16,7 @@ CFLAGS_COMMON = -m64 -ffreestanding -fno-pie -fno-stack-protector -Wall -Wextra 
          -Iiokit -Iiokit/IOStorageFamily -Iiokit/IOGraphicsFamily -Iiokit/IOHIDFamily \
          -Iiokit/IONetFamily \
          -Iosfmk/dma \
-         -Iinclude -Ibsd -Igame -Ipexpert\
+         -Iinclude -Ilitter -Ibsd -Igame -Ipexpert -Iosfmk/os.d \
           -Idevkits/gpukit/include -Idevkits/gpukit/include/gpukit -Idevkits/gpukit/xenv -Idevkits/gpukit/recovery -Idevkits/gpukit/installer -Idevkits/gpukit/desktop -Idevkits/gpukit/BootScreen -Idevkits/gpukit/lvgl \
           -mno-red-zone -MMD -MP \
           -Iiokit/IOUSBFamily/core -Iiokit/IOUSBFamily/hid \
@@ -32,11 +31,17 @@ CFLAGS_COMMON = -m64 -ffreestanding -fno-pie -fno-stack-protector -Wall -Wextra 
            -Wno-unused-but-set-variable \
            -Wno-unterminated-string-initialization \
            -Wno-cast-function-type \
-           -Wno-pointer-to-int-cast
+           -Wno-pointer-to-int-cast \
+	        -Wno-attributes \
+	        -Wno-return-type \
+	        -Wno-type-limits \
+	        -Wno-endif-labels \
+	        -Wno-address-of-packed-members
 
 CFLAGS   = $(CFLAGS_COMMON) -std=gnu11 \
            -Wno-implicit-function-declaration -Wno-implicit-int -Wno-conflicting-types \
-           -Wno-incompatible-pointer-types -Wno-int-conversion
+           -Wno-incompatible-pointer-types -Wno-int-conversion -Os
+           #removed optization Os
 CXX     = g++
 # C++ kernel features: freestanding, no RTTI/exceptions (no libstdc++ runtime
 # in the kernel).
@@ -46,19 +51,19 @@ CXXFLAGS = $(CFLAGS_COMMON) -std=c++20 -fno-rtti -fno-exceptions -Wno-unterminat
 
 DEPFILES = $(OBJS:.o=.d)
 ASFLAGS = -f elf64
-LDFLAGS = -m elf_x86_64 -T linker.ld
+LDFLAGS = -m elf_x86_64 -T pexpert/x86_64/linker.ld
 
-APTICC = tools/xkutil/bin/apticc
-APVM_LD = tools/xkutil/bin/apvm-ld
 
 BOOT_OBJS = pexpert/x86_64/boot.o pexpert/x86_64/loader_config.o \
             pexpert/x86_64/multiboot2.o
+# litter: GRUB Multiboot2 boot-option parser, queried by the whole kernel.
+LITTER_OBJS = litter/args.o litter/api.o litter/support.o
 CPU_OBJS  = osfmk/x86_64/cpu.o osfmk/x86_64/clock.o pexpert/x86_64/smbios.o osfmk/fpu/fpu.o osfmk/fpu/main.o
 MEM_OBJS  = pexpert/x86_64/e820.o osfmk/vm/pmm.o osfmk/vm/paging.o
-DRV_OBJS  = osfmk/console/vga.o osfmk/console/serial.o libkern/libkern/klog.o libkern/libkern/logger.o \
+DRV_OBJS  = osfmk/console/vga.o osfmk/console/serial.o libkern/libkern/klog.o libkern/libkern/stage_3_log.o libkern/libkern/logger.o \
             iokit/IOHIDFamily/atkbd.o iokit/IOHIDFamily/atmouse.o \
             osfmk/x86_64/idt.o osfmk/x86_64/pic.o osfmk/x86_64/isr.o
-KERN_OBJS = osfmk/kern/main.o osfmk/kern/version.o osfmk/kern/sh.o osfmk/kern/dinit.o osfmk/kern/panic.o \
+KERN_OBJS = osfmk/kern/hw_class.o devkits/gpukit/src/lv_font_console_8x16.o osfmk/userDEMO.o osfmk/kern/main.o osfmk/kern/version.o osfmk/kern/sh.o osfmk/kern/dinit.o osfmk/kern/panic.o \
             iokit/IOGraphicsFamily/fb.o iokit/IOGraphicsFamily/font9x8.o iokit/IOGraphicsFamily/font6x12.o \
             iokit/IOGraphicsFamily/font.o iokit/IOGraphicsFamily/buffer.o iokit/IOServiceFamily/io_service.o
 GAME_OBJS = game/gfx.o game/input.o game/engine.o game/demo.o game/pizza.o game/doom.o pexpert/hw-report.o pexpert/x86_64/cpu.o
@@ -66,16 +71,15 @@ include devkits/gpukit/lvgl/Makefile
 LVGL_OBJ := $(LVGL_SRC:.c=.o)
 
 GPUKIT_OBJS = devkits/gpukit/src/lv_port.o devkits/gpukit/src/lv_console.o \
+              devkits/gpukit/src/cursor_block_console.o \
               devkits/gpukit/BootScreen/boot.o devkits/gpukit/BootScreen/plymouth.o \
               devkits/gpukit/BootScreen/background_tasks.o
-# macOS-styled session layers: environment chrome, recovery menu, installer
-# wizard, desktop environment, and the embedded install image payload.
+
 XENV_OBJS = devkits/gpukit/xenv/xenv.o \
             devkits/gpukit/recovery/xrecovery.o \
             devkits/gpukit/installer/xinstall.o \
              devkits/gpukit/desktop/xdesktop.o \
              devkits/gpukit/payload/install_payload.o
-# XKOS GUI kit: D-Bus bus, Cupertino widgets, main-env chrome and the DE.
 XKOS_GUI_OBJS = \
              devkits/xkos_gui/dbus/dbus.o \
              devkits/xkos_gui/widget/xkos_ui.o \
@@ -101,7 +105,6 @@ KLIB_OBJS = libkern/libkern/stdint.o libkern/libkern/stdarg.o libkern/libkern/pr
             libkern/libkern/float.o \
             libkern/libkern/math.o \
             osfmk/kern/progbar.o
-APTIC_OBJS = $(patsubst %.at,%.o,$(wildcard xom/*.at))
 
 #kernel CXX objects
 KERN_CXXO = osfmk/kern/sub_init.o
@@ -118,12 +121,6 @@ $(HEADER_STAMP): $(HEADER_CHECK)
 	$(Q)echo "CHECK   headers"
 	$(Q)$(HEADER_CHECK)
 	$(Q)touch $@
-
-%.o: %.at $(APTICC) $(APVM_LD)
-	$(Q)echo "APTICC  $<"
-	$(Q)$(APTICC) $< $*.oarc
-	$(Q)$(APVM_LD) $*.oarc $@
-	$(Q)rm -f $*.oarc
 
 include iokit/IOStorageFamily/Makefile
 include iokit/IOStorageFamily/ata/Makefile
@@ -146,6 +143,7 @@ include iokit/IOUSBFamily/hid/Makefile
 include iokit/IOUSBFamily/dev/Makefile
 include iokit/IOUSBFamily/msc/Makefile
 include bsd/kern/init_ram_getty/Makefile
+include osfmk/os.d/Makefile
 include bsd/kern/elf/Makefile
 include bsd/devfs/Makefile
 include bsd/ext3/Makefile
@@ -153,14 +151,17 @@ include bsd/fs/ramfs/Makefile
 include bsd/crypto/Makefile
 include osfmk/x86_64/acpi/Makefile
 include osfmk/dma/Makefile
+include osfmk/etc/Makefile
+include osfmk/kern/firmware/Makefile
 
 # Add your C++ kernel feature objects here, e.g. CPP_OBJS = myfeature/foo.o
 CPP_OBJS = libkern/libcpp/demo.o libkern/libcpp/runtime.o iokit/IOPCIFamily/generic_floppy.o
 
-OBJS = $(BOOT_OBJS) $(CPU_OBJS) $(MEM_OBJS) $(DRV_OBJS) $(KERN_OBJS) $(KLIB_OBJS) \
+OBJS = $(BOOT_OBJS) $(LITTER_OBJS) $(CPU_OBJS) $(MEM_OBJS) $(DRV_OBJS) $(KERN_OBJS) $(KLIB_OBJS) \
        $(GAME_OBJS) $(LVGL_OBJ) $(GPUKIT_OBJS) $(XENV_OBJS) $(XKOS_GUI_OBJS) \
         $(IO_MAIN_OBJ) $(ATA_OBJS) $(SATA_OBJS) $(AHCI_OBJS) $(NVME_OBJS) $(SSD_OBJS) \
        $(DEVFS_OBJS) $(IOPCI_OBJS) $(IONET_OBJS) $(HDA_OBJS) $(AC97_OBJS) $(IOTIME_OBJS) $(INITRAM_OBJS) $(ELF_OBJS) $(SMP_OBJS) \
+       $(OSD_OBJS) \
        $(BSD_DEVFS_OBJS) \
         $(EXT3_OBJS) \
         $(RAMFS_OBJS) \
@@ -169,7 +170,8 @@ OBJS = $(BOOT_OBJS) $(CPU_OBJS) $(MEM_OBJS) $(DRV_OBJS) $(KERN_OBJS) $(KLIB_OBJS
        $(DMA_OBJS) \
        $(USB_CORE_OBJS) $(USB1_OBJS) $(USB2_OBJS) $(USB3_OBJS) $(USBHUB_OBJS) $(USBHID_OBJS) \
        $(USBDEV_OBJS) $(USBMSC_OBJS) \
-        $(APTIC_OBJS) $(CPP_OBJS) $(KERN_CXXO)
+        $(APTIC_OBJS) $(CPP_OBJS) $(KERN_CXXO) \
+        $(ETC_OBJS) $(SYSRC_OBJS)
 
 -include $(DEPFILES)
 
@@ -206,7 +208,7 @@ osfmk/fpu/main.o: osfmk/fpu/main.S
 	$(Q)$(AS) $(ASFLAGS) $< -o $@
 
 %.o: %.c
-	$(Q)echo "CC      $<"
+	$(Q)echo "CC      $< (0s)"
 	$(Q)$(CC) $(CFLAGS) -c $< -o $@
 
 # C++ kernel features. Link the resulting .o into the kernel by adding it to
@@ -221,12 +223,14 @@ osfmk/fpu/main.o: osfmk/fpu/main.S
 # one file opts back into SSE (CR4.OSFXSR is enabled by the boot trampoline;
 # no interrupt/exception path uses floating point).
 game/doom.o: game/doom.c
-	$(Q)echo "CC      $< (O2)"
-	$(Q)$(CC) $(CFLAGS) -O2 -msse -msse2 -c $< -o $@
+	$(Q)echo "CC      $<"
+	$(Q)$(CC) $(CFLAGS) -c $< -o $@
 
-$(TARGET): $(OBJS) linker.ld
+$(TARGET): $(OBJS) pexpert/x86_64/linker.ld
 	$(Q)echo "LD      $@"
 	$(Q)$(LD) $(LDFLAGS) $(OBJS) -o $(TARGET)
+	$(Q)echo "STRP    $@"
+	$(Q)$(STRIP) $(TARGET)
 
 # Embedded install image payload.  install_payload.S is regenerated from
 # install.img (see scripts/gen_payload.sh); the two-pass build in
@@ -235,7 +239,7 @@ INITRAMFS  = iso/boot/init.cpio
 PAYLOAD_S  = devkits/gpukit/payload/install_payload.S
 
 $(PAYLOAD_S):
-	$(Q)echo "PAYLOAD gen $@"
+	$(Q)echo "GEN     $@"
 	$(Q)scripts/gen_payload.sh
 
 # install_payload.o <- install_payload.S (GAS .incbin); rebuilt when the
@@ -248,9 +252,13 @@ devkits/gpukit/payload/install_payload.o: $(PAYLOAD_S) $(wildcard install.img)
 payload: $(PAYLOAD_S)
 	$(Q)echo "PAYLOAD refreshed (next 'make' embeds install.img in the kernel)"
 
-$(INITRAMFS):
-	$(Q)echo "INITRAM build $@"
+$(INITRAMFS): scripts/build_initramfs.sh tools/xc/xc-tool.py tools/xc/xc.py tools/xc/examples/hello.xc
+	$(Q)echo "RDISK   $@"
 	$(Q)scripts/build_initramfs.sh
+
+run-nogui:
+	$(Q)echo "QEMU	  $<(GRUB BOOT)"
+	$(Q)qemu-system-x86_64 -cdrom $(TARGET).iso -nographic
 
 run-initrd: $(TARGET).iso
 	$(Q)echo "QEMU    $< (GRUB BIOS boot, initramfs module)"
@@ -258,11 +266,11 @@ run-initrd: $(TARGET).iso
 
 usb-run: $(TARGET)
 	$(Q)echo "QEMU    $< (OHCI + USB keyboard; click window to type, or type here in the terminal)"
-	$(Q)qemu-system-x86_64 -cpu qemu64 -cdrom xkern.iso -device pci-ohci -device usb-kbd -nographic
+	$(Q)qemu-system-x86_64 -cpu qemu64 -cdrom pexpert/x86_64/xkern.iso -device pci-ohci -device usb-kbd -serial stdio
 
 usb-run-xhci: $(TARGET).iso
 	$(Q)echo "QEMU    $< (xHCI + USB keyboard; click window to type, or type here in the terminal)"
-	$(Q)qemu-system-x86_64 -cpu qemu64 -cdrom xkern.iso -serial stdio -device qemu-xhci -device usb-kbd
+	$(Q)qemu-system-x86_64 -cpu qemu64 -cdrom $(TARGET).iso -serial stdio -device qemu-xhci -device usb-kbd
 
 usb-run-all: $(TARGET).iso
 	$(Q)echo "QEMU    $< (xHCI + keyboard + mouse + mass storage)"
@@ -338,7 +346,7 @@ clean:
 	$(Q)echo "CLEAN"
 	$(Q)rm -f $(OBJS) $(DEPFILES) $(TARGET) $(INITRAMFS) $(PAYLOAD_S)
 	$(Q)rm -f osfmk/x86_64/trampoline.bin
-	$(Q)rm -rf initrd_stage xkern.iso
+	$(Q)rm -rf initrd_stage build
 	$(Q)rm osfmk/kern/version.c
 
 run: $(TARGET).iso
@@ -358,4 +366,8 @@ help:
 	@echo "gen_ver - generates version.c"
 	@echo "install-headers - installs header files to /usr/include/xkern/"
 
-.PHONY: all clean run qemu run-initrd usb-run usb-run-xhci usb-run-all xkutil iso payload gen_ver install-headers help
+flash-sdb: $(TARGET).iso
+	$(Q)echo "FLASH   $< to /dev/sdb (USB drive)"
+	$(Q)sudo dd if=$(TARGET).iso of=/dev/sdb bs=4M status=progress conv=fsync
+
+.PHONY: all clean run qemu run-initrd usb-run usb-run-xhci usb-run-all xkutil iso payload gen_ver install-headers help flash-sdb

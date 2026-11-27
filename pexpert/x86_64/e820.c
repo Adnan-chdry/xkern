@@ -45,7 +45,7 @@ void e820_print(void)
         }
 
         klibc.printf(
-            "base: <0x%016llx> len: <0x%016llx> type: %s\n",
+            "e820: base: <0x%016llx> len: <0x%016llx> type: %s\n",
             (unsigned long long)e820_map[i].base,
             (unsigned long long)e820_map[i].length,
             type_str

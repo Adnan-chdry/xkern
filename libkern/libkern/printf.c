@@ -7,6 +7,7 @@
 #include "gpukit/lv_console.h"
 #include "float.h"
 #include "math.h"
+#include "kernel.config"
 
 static void print_char(char **buf, u32 *pos, u32 n, char c);
 static void print_str(char **buf, u32 *pos, u32 n, const char *s);
@@ -202,10 +203,14 @@ static void print_char(char **buf, u32 *pos, u32 n, char c)
     } else {
         if (lv_console_active()) {
             lv_console_putc(c);
+            #if SERIAL_LOGGING==1
             serial_putchar(c);
-        } else if (framebuffer_ready()) {
+            #endif
+        }else if (framebuffer_ready()) {
             font_putc(c);
+            #if SERIAL_LOGGING==1
             serial_putchar(c);
+            #endif
         } else {
             vga_putchar(c);
         }

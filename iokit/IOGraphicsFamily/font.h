@@ -12,8 +12,8 @@
 #include "multiboot.h"
 
 enum {
-    FONT_9X8  = 0,
-    FONT_6X12 = 1,
+    FONT_9X8  = 1,
+    FONT_6X12 = 0,
 };
 
 void font_select(int set);

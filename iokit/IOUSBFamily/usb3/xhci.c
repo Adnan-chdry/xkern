@@ -8,6 +8,7 @@
 #include "xhci.h"
 #include "IOPCIFamily/pci.h"
 #include "paging.h"
+#include "mmio.h"
 #include "io.h"
 #include "acpi/acpi.h"
 #include "stdio.h"
@@ -23,6 +24,25 @@
 #define XHCI_PCI_CLASS    0x0C
 #define XHCI_PCI_SUBCLASS 0x03
 #define XHCI_PCI_PROGIF   0x30
+#define PCI_INTEL_USB2PRM 0xD4
+#define PCI_INTEL_USB3PRM 0xDC
+
+#define XHCI_PORTSC_DEV_REMOVE (1u << 30)
+#define XHCI_PORTSC_WAKE_MASK  (7u << 25)
+#define XHCI_PORTSC_CHANGE_MASK (XHCI_PORTSC_CSC | XHCI_PORTSC_PEC \
+                                 | XHCI_PORTSC_WRC | XHCI_PORTSC_OCC \
+                                 | XHCI_PORTSC_PRC | XHCI_PORTSC_PLC \
+                                 | XHCI_PORTSC_CEC)
+
+static u32 xhci_portsc_neutral(u32 portsc)
+{
+    u32 ro = XHCI_PORTSC_CCS | XHCI_PORTSC_OCA
+             | (XHCI_PORTSC_SPEED_MASK << XHCI_PORTSC_SPEED_SHIFT)
+             | XHCI_PORTSC_DEV_REMOVE;
+    u32 rw = (XHCI_PORTSC_PLS_MASK << XHCI_PORTSC_PLS_SHIFT)
+             | XHCI_PORTSC_PP | XHCI_PORTSC_WAKE_MASK;
+    return portsc & (ro | rw);
+}
 
 /*
  * Freeze-proof progress marker for real boards without a serial port:
@@ -122,43 +142,69 @@ static const struct {
 static void intel_usb_port_switchover(u8 bus, u8 dev, u8 func,
                                       u16 devid)
 {
-    for (u32 i = 0; i < sizeof(intel_xhci_ids) / sizeof(intel_xhci_ids[0]);
-         i++) {
-        if (intel_xhci_ids[i].devid != devid)
-            continue;
-        klog("XHCI", "Intel %s xHCI (%04x:%04x)",
-             intel_xhci_ids[i].name, PCI_VENDOR_INTEL, devid);
-        if (!intel_xhci_ids[i].switchover)
-            return;
-
-#ifdef USB_DO_PORT_SWITCHOVER
-        /*
-         * Route every switchable USB2 port to xHCI.  XUSB2PR alone
-         * moves the ports; PSSEN (speed-sense handoff to EHCI) is the
-         * write this board's firmware reliably wedges on, so it is
-         * opt-in and skipped by default.
-         */
-        pci_config_write(bus, dev, func, PCI_INTEL_XUSB2PR, 0x0000FFFF);
-        u32 chk = pci_config_read(bus, dev, func, PCI_INTEL_XUSB2PR);
-        klog("XHCI", "XUSB2PR written, readback=%08x", chk);
-#ifdef USB_DO_PSSEN
-        pci_config_write(bus, dev, func, PCI_INTEL_PSSEN, 0x00000000);
-        klog("XHCI", "PSSEN cleared");
-#else
-        klog("XHCI", "skipping PSSEN (firmware wedges on it)");
-#endif
-        xhci_step(8);
-        klog("XHCI", "USB2 ports routed to xHCI (XUSB2PR=%04x)",
-             chk & 0xFFFF);
-#else
-        /* Firmware keeps the ports on its own EHCI controllers; the
-         * EHCI driver owns them from there.  Contesting routing has
-         * hard-frozen every board tested. */
-        klog("XHCI", "port routing left to firmware");
-        return;
-#endif
+    /* Only switchable Intel PCHs (Panther Point, Lynx Point, etc.) need this handoff. */
+    int switchable = 0;
+    for (u32 i = 0; i < sizeof(intel_xhci_ids) / sizeof(intel_xhci_ids[0]); i++) {
+        if (intel_xhci_ids[i].devid == devid && intel_xhci_ids[i].switchover) {
+            switchable = 1;
+            break;
+        }
+    }
+    if (!switchable) {
+        klog("XHCI", "Intel %04x does not require port switchover", devid);
         return;
     }
+
+    klog("XHCI", "Intel route: checking EHCI companions");
+    int has_intel_ehci = 0;
+    for (int i = 0; i < pci_device_count(); i++) {
+        struct pci_device *pd = pci_get_device(i);
+        if (pd && pd->present && pd->vendor_id == PCI_VENDOR_INTEL
+            && pd->class_code == XHCI_PCI_CLASS
+            && pd->subclass == XHCI_PCI_SUBCLASS
+            && pd->progif == 0x20) {
+            has_intel_ehci = 1;
+            break;
+        }
+    }
+    if (!has_intel_ehci) {
+        klog("XHCI", "no Intel EHCI companion; port routing unchanged");
+        return;
+    }
+    xhci_step(131);
+
+    /* Read USB3PRM (USB 3.0 Port Routing Mask) */
+    u32 usb3_mask = pci_config_read(bus, dev, func, PCI_INTEL_USB3PRM);
+    xhci_step(132);
+
+    /* If USB3PRM is invalid (unpopulated or not readable), skip */
+    if (usb3_mask == 0xFFFFFFFF || !usb3_mask) {
+        klog("XHCI", "Intel USB3PRM=%08x, skipping switchover", usb3_mask);
+        return;
+    }
+
+    /* Enable SuperSpeed terminations in USB3_PSSEN first */
+    pci_config_write(bus, dev, func, PCI_INTEL_PSSEN, usb3_mask);
+    u32 pssen_rb = pci_config_read(bus, dev, func, PCI_INTEL_PSSEN);
+    klog("XHCI", "Intel USB3 ports enabled: mask=%08x readback=%08x",
+         usb3_mask, pssen_rb);
+    xhci_step(133);
+
+    /* Read USB2PRM (USB 2.0 Port Routing Mask) */
+    u32 usb2_mask = pci_config_read(bus, dev, func, PCI_INTEL_USB2PRM);
+    xhci_step(134);
+
+    if (usb2_mask && usb2_mask != 0xFFFFFFFF) {
+        /* Switch USB 2.0 lines over to xHCI */
+        pci_config_write(bus, dev, func, PCI_INTEL_XUSB2PR, usb2_mask);
+        u32 xusb2pr_rb = pci_config_read(bus, dev, func, PCI_INTEL_XUSB2PR);
+        klog("XHCI", "Intel USB2 ports routed: mask=%08x readback=%08x",
+             usb2_mask, xusb2pr_rb);
+        xhci_step(135);
+    }
+
+    //usb_msleep(20);
+    xhci_step(136);
 }
 
 /*
@@ -166,37 +212,50 @@ static void intel_usb_port_switchover(u8 bus, u8 dev, u8 func,
  * Firmware parks unused controllers in D3; MMIO access to a D3 PCH
  * internal device is undefined and can freeze the whole board.
  */
-static void pci_set_d0(u8 bus, u8 dev, u8 func)
+static int pci_set_d0(u8 bus, u8 dev, u8 func)
 {
     xhci_step(2);
     u8 cap_ptr = pci_config_read_byte(bus, dev, func, PCI_CAPABILITIES);
-    for (int guard = 0; guard < 16 && cap_ptr >= 0x40; guard++) {
+    for (int guard = 0; guard < 48 && cap_ptr >= 0x40; guard++) {
+        if (cap_ptr > 0xFC)
+            return -1;
         u8 cap_id = pci_config_read_byte(bus, dev, func, cap_ptr);
+        if (cap_id == 0xFF)
+            return -1;
         if (cap_id == 0x01) {
-            /* PMCSR: bits 1:0 = power state */
             xhci_step(3);
-            u32 pmcsr = pci_config_read(bus, dev, func, cap_ptr + 2
-                                        & 0xFC);
-            u8 state = (pmcsr >> ((cap_ptr + 2 & 3) * 8)) & 0xFF;
+            u8 pmcsr_offset = cap_ptr + 4;
+            u8 dword_offset = pmcsr_offset & 0xFC;
+            u32 shift = (pmcsr_offset & 3) * 8;
+            u32 value = pci_config_read(bus, dev, func, dword_offset);
+            u16 pmcsr = (value >> shift) & 0xFFFF;
+            u8 state = pmcsr & 0x03;
             klog("XHCI", "pm cap at %02x, power state D%d",
-                 cap_ptr, state & 0x03);
-            if ((state & 0x03) != 0) {
-                u32 aligned = pci_config_read(bus, dev, func,
-                                              cap_ptr + 2 & 0xFC);
-                u32 shift = ((cap_ptr + 2) & 3) * 8;
-                aligned &= ~(0x03 << shift);
-                pci_config_write(bus, dev, func, cap_ptr + 2 & 0xFC,
-                                 aligned);
+                 cap_ptr, state);
+            if (state != 0) {
+                pmcsr &= ~0x0003u;
+                pmcsr &= ~0x8000u;
+                pci_config_write_word(bus, dev, func, pmcsr_offset, pmcsr);
                 xhci_step(4);
                 usb_msleep(20);     /* D3 -> D0 transition time */
                 xhci_step(5);
                 klog("XHCI", "woke controller from D%d to D0",
-                     state & 0x03);
+                     state);
+                value = pci_config_read(bus, dev, func, dword_offset);
+                pmcsr = (value >> shift) & 0xFFFF;
+                if ((pmcsr & 0x03) != 0) {
+                    klog("XHCI", "failed to enter D0, PMCSR=%04x", pmcsr);
+                    return -1;
+                }
             }
-            return;
+            return 0;
         }
-        cap_ptr = pci_config_read_byte(bus, dev, func, cap_ptr + 1);
+        u8 next = pci_config_read_byte(bus, dev, func, cap_ptr + 1);
+        if (!next || next < 0x40 || next == cap_ptr)
+            break;
+        cap_ptr = next;
     }
+    return 0;
 }
 
 // Diagnostic: show whatever serial-bus controllers ARE present.
@@ -246,12 +305,19 @@ static const int speed_to_xhci[] = {
 static int wait_bit(volatile u32 *reg, u32 mask, int value, u32 timeout)
 {
     u32 end = usb_now_ms() + timeout;
+    u32 max_polls = timeout * 1000u;
+    u32 polls = 0;
+
     while ((*reg & mask) != (u32)value) {
-        if (usb_now_ms() >= end) {
-            klog("XHCI", "register timeout (mask 0x%x want %d)", mask, value);
+        polls++;
+        if (polls >= max_polls
+            || ((polls & 0x3ffu) == 0
+                && (s32)(usb_now_ms() - end) >= 0)) {
+            klog("XHCI", "register timeout (mask 0x%x want %d got %08x polls=%u)",
+                 mask, value, *reg, polls);
             return -1;
         }
-        usb_msleep(1);
+        asm volatile ("pause");
     }
     return 0;
 }
@@ -281,7 +347,8 @@ static int xhci_hub_reset(struct usbhub_s *hub, u32 port)
         break;
     case PLS_POLLING:
         // A USB2 port - perform device reset
-        xhci->pr[port].portsc = portsc | XHCI_PORTSC_PR;
+        xhci->pr[port].portsc = xhci_portsc_neutral(portsc)
+                    | XHCI_PORTSC_PR;
         break;
     default:
         return -1;
@@ -325,9 +392,17 @@ static struct usbhub_op_s xhci_hub_ops = {
 // Show raw port state so stuck bring-up is diagnosable on real boards.
 static void xhci_dump_ports(struct usb_xhci_s *xhci)
 {
-    for (u32 i = 0; i < xhci->ports; i++)
+    for (u32 i = 0; i < xhci->ports; i++) {
+        u32 portsc = xhci->pr[i].portsc;
         klog("XHCI", "port %d: portsc=%08x", i + 1,
-             xhci->pr[i].portsc);
+             portsc);
+        if (portsc & XHCI_PORTSC_CCS)
+            klog("XHCI", "port %d connected speed-id=%d link=%d%s",
+                 i + 1,
+                 xhci_get_field(portsc, XHCI_PORTSC_SPEED),
+                 xhci_get_field(portsc, XHCI_PORTSC_PLS),
+                 (portsc & XHCI_PORTSC_PED) ? " enabled" : " not-enabled");
+    }
 }
 
 // Find any devices connected to the root hub.
@@ -490,9 +565,9 @@ static void pch_disable_usb_smi(void)
 
 #ifdef USB_EHCI_DISARM
 /*
- * Direct EHCI legacy-block takeover.  Opt-in only (-DUSB_EHCI_DISARM):
- * on boards whose firmware guards device MMIO this wedges even on a
- * plain register READ.
+ * Optional direct EHCI legacy-block takeover. Some firmware freezes on EHCI
+ * MMIO access, so use the PCH SMI_EN path by default and enable this only for
+ * boards where direct EHCI access has been verified safe.
  */
 static void ehci_disarm_legacy(void)
 {
@@ -524,8 +599,7 @@ static void ehci_disarm_legacy(void)
                          (cmd & 0xFFFF) | 0x0002);
         klog("XHCI", "ehci: d0 + mem decode done");
 
-        paging_map_region(bar, bar, 0x1000,
-                          PAGE_PRESENT | PAGE_WRITE | PAGE_PWT | PAGE_PCD);
+        mmio_map_uc(bar, 0x1000);
         klog("XHCI", "ehci: mapped");
 
         volatile u32 *legsup = (volatile u32 *)
@@ -550,49 +624,92 @@ static void ehci_disarm_legacy(void)
     }
 #endif
 }
-#endif /* USB_EHCI_DISARM */
+#endif
 
-static void configure_xhci(struct usb_xhci_s *xhci)
+static int configure_xhci(struct usb_xhci_s *xhci)
 {
     u32 reg;
 
+    xhci_step(180);
     xhci->devs = usb_dma_alloc(sizeof(*xhci->devs) * (xhci->slots + 1));
-    xhci->eseg = usb_dma_alloc(sizeof(*xhci->eseg));
-    xhci->cmds = usb_dma_alloc(sizeof(*xhci->cmds));
-    xhci->evts = usb_dma_alloc(sizeof(*xhci->evts));
-    if (!xhci->devs || !xhci->cmds || !xhci->evts || !xhci->eseg) {
-        klog("XHCI", "no memory for controller structures");
-        return;
+    if (!xhci->devs) {
+        klog("XHCI", "DMA allocation failed: device context table (%u pages free)",
+             pmm_get_free_pages());
+        return -1;
     }
+    xhci_step(181);
+    xhci->eseg = usb_dma_alloc(sizeof(*xhci->eseg));
+    if (!xhci->eseg) {
+        klog("XHCI", "DMA allocation failed: event segment table (%u pages free)",
+             pmm_get_free_pages());
+        return -1;
+    }
+    xhci_step(182);
+    xhci->cmds = usb_dma_alloc(sizeof(*xhci->cmds));
+    if (!xhci->cmds) {
+        klog("XHCI", "DMA allocation failed: command ring (%u pages free)",
+             pmm_get_free_pages());
+        return -1;
+    }
+    xhci_step(183);
+    xhci->evts = usb_dma_alloc(sizeof(*xhci->evts));
+    if (!xhci->evts) {
+        klog("XHCI", "DMA allocation failed: event ring (%u pages free)",
+             pmm_get_free_pages());
+        return -1;
+    }
+    xhci_step(184);
 
     reg = xhci->op->usbcmd;
+    xhci_step(185);
     klog("XHCI", "usbcmd=%08x, halting controller", reg);
     if (reg & XHCI_CMD_RS) {
         reg &= ~XHCI_CMD_RS;
         xhci->op->usbcmd = reg;
-        if (wait_bit(&xhci->op->usbsts, XHCI_STS_HCH, XHCI_STS_HCH, 32) != 0) {
-            klog("XHCI", "failed to stop controller");
-            return;
-        }
     }
+    if (wait_bit(&xhci->op->usbsts, XHCI_STS_HCH, XHCI_STS_HCH, 32) != 0) {
+        klog("XHCI", "failed to halt controller before reset");
+        return -1;
+    }
+    xhci_step(186);
 
     xhci->op->usbcmd = XHCI_CMD_HCRST;
     if (wait_bit(&xhci->op->usbcmd, XHCI_CMD_HCRST, 0, 1000) != 0) {
         klog("XHCI", "HCRST timed out");
-        return;
+        return -1;
     }
+    xhci_step(187);
     if (wait_bit(&xhci->op->usbsts, XHCI_STS_CNR, 0, 1000) != 0) {
         klog("XHCI", "CNR never cleared after reset");
-        return;
+        return -1;
     }
+    xhci_step(188);
 
-    // Power the ports immediately so an attached keyboard regains
-    // power even if a later bring-up stage fails.  HCRST resets PP to
-    // its default (off on most real controllers); qemu-xhci ignores
-    // PP entirely.  The write is ignored when PPC is unsupported.
-    for (u32 i = 0; i < xhci->ports; i++)
-        xhci->pr[i].portsc = XHCI_PORTSC_PP;
-    usb_msleep(XHCI_TIME_POSTPOWER / 10);
+    // PORTSC.PP is writable only when HCCPARAMS1 advertises PPC.
+    // Firmware normally leaves Lynx Point ports powered; avoid rewriting
+    // PORTSC unless a port is explicitly found unpowered.
+    u32 hccparams = xhci->caps->hccparams;
+    klog("XHCI", "post-reset: hccparams=%08x ports=%u", hccparams,
+         xhci->ports);
+    xhci_step(189);
+    int port_power_changed = 0;
+    if (hccparams & XHCI_HCC_PPC) {
+        for (u32 i = 0; i < xhci->ports; i++) {
+            u32 portsc = xhci->pr[i].portsc;
+            klog("XHCI", "post-reset: port %u PORTSC=%08x", i + 1,
+                 portsc);
+            if (!(portsc & XHCI_PORTSC_PP)) {
+                klog("XHCI", "post-reset: powering port %u", i + 1);
+                xhci->pr[i].portsc = XHCI_PORTSC_PP;
+                port_power_changed = 1;
+            }
+        }
+    }
+    klog("XHCI", "post-reset: port power pass complete");
+    xhci_step(190);
+    if (port_power_changed)
+        usb_msleep(20);
+    xhci_step(191);
 
     klog("XHCI", "controller reset, programming rings");
 
@@ -622,18 +739,26 @@ static void configure_xhci(struct usb_xhci_s *xhci)
     if (spb > 1024) {
         /* garbage readback means the BAR is not what we think it is */
         klog("XHCI", "implausible scratchpad count %d - aborting", spb);
-        return;
+        return -1;
     }
     if (spb) {
-        u32 *spba = usb_dma_alloc(sizeof(u32) * spb);
-        void *pad = usb_dma_alloc_aligned(XHCI_PAGE_SIZE * spb, XHCI_PAGE_SIZE);
-        if (!spba || !pad) {
+        u64 *spba = usb_dma_alloc(sizeof(*spba) * spb);
+        if (!spba) {
             klog("XHCI", "no memory for scratchpad buffers");
-            return;
+            return -1;
         }
         for (int i = 0; i < (int)spb; i++)
-            spba[i] = (u32)usb_dma_to_bus(pad) + (i * XHCI_PAGE_SIZE);
-        usb_dma_flush(spba, sizeof(u32) * spb);
+        {
+            void *pad = usb_dma_alloc_aligned(XHCI_PAGE_SIZE,
+                                              XHCI_PAGE_SIZE);
+            if (!pad) {
+                klog("XHCI", "no memory for scratchpad page %d/%d",
+                     i + 1, spb);
+                 return -1;
+            }
+            spba[i] = usb_dma_to_bus(pad);
+        }
+        usb_dma_flush(spba, sizeof(*spba) * spb);
         xhci_set_64(&xhci->devs[0].ptr_low, &xhci->devs[0].ptr_high,
                     usb_dma_to_bus(spba));
     }
@@ -645,7 +770,7 @@ static void configure_xhci(struct usb_xhci_s *xhci)
     xhci->op->usbcmd = reg;
     if (wait_bit(&xhci->op->usbsts, XHCI_STS_HCH, 0, 100) != 0) {
         klog("XHCI", "controller failed to start (HCH stuck)");
-        return;
+        return -1;
     }
     klog("XHCI", "controller running, %d ports %d slots",
          xhci->ports, xhci->slots);
@@ -653,9 +778,10 @@ static void configure_xhci(struct usb_xhci_s *xhci)
     // Find devices
     int count = xhci_check_ports(xhci);
     if (count == 0)
-        klog("XHCI", "enumration failed");
+        klog("XHCI", "controller running, no USB devices enumerated");
     else
         klog("XHCI", "enumeration done, devices=%d", count);
+    return 0;
   }
 
 int xhci_setup(void)
@@ -705,7 +831,10 @@ int xhci_setup(void)
     xhci_step(1);
 
     // Firmware may have parked the controller in D3 - wake it first.
-    pci_set_d0(bus, dev, func);
+    if (pci_set_d0(bus, dev, func) != 0) {
+        klog("XHCI", "could not power controller to D0");
+        return -1;
+    }
     xhci_step(6);
 
     u32 bar = pci_config_read(bus, dev, func, PCI_BAR0);
@@ -734,24 +863,27 @@ int xhci_setup(void)
     xhci_step(12);
 
     klog("XHCI", "mapping mmio at %08x", bar);
-    // PWT|PCD => strongly uncacheable.  Mapping device registers as
-    // default-WB lets the CPU speculatively prefetch from them, which
-    // wedges real chipsets (Lynx Point) even though qemu tolerates it.
-    paging_map_region(bar, bar, 0x10000,
-                      PAGE_PRESENT | PAGE_WRITE | PAGE_PWT | PAGE_PCD);
+    mmio_map_uc(bar, 0x10000);
     klog("XHCI", "mmio mapped");
-    xhci_step(13);
+    xhci_step(13); //passes on real hardware
 
     struct usb_xhci_s *xhci = usb_alloc(sizeof(*xhci));
     if (!xhci) {
         klog("XHCI", "no memory for controller state");
         return -1;
     }
+    xhci_step(130);
 
     volatile struct xhci_caps *caps = (void *)(unsigned long)bar;
+    xhci->caps = caps;
+
+    klog("XHCI", "starting xHCI BIOS handoff");
+    xhci_bios_handoff(xhci);
+    xhci_step(138);
 
     // First MMIO touch: one byte, immediately logged.  If the board
     // dies on this read the log stops right here.
+    klog("XHCI", "reading capability length at BAR0=%08x", bar);
     u32 caplength = caps->caplength;
     klog("XHCI", "caplength=%02x", caplength);
     xhci_step(14);
@@ -794,7 +926,6 @@ int xhci_setup(void)
         return -1;
     }
 
-    xhci->caps = caps;
     xhci->op = (void *)((unsigned long)caps + caplength);
     xhci->pr = (void *)((unsigned long)caps + caplength + 0x400);
     xhci->db = (void *)((unsigned long)caps + dboff);
@@ -809,30 +940,21 @@ int xhci_setup(void)
     klog("XHCI", "controller %04x:%04x at PCI %d:%d.%d BAR0 0x%x (%d ports, %d slots, %d-byte ctx)",
          ven, devid, bus, dev, func, bar, xhci->ports, xhci->slots,
          xhci->context64 ? 64 : 32);
-
-    klog("XHCI", "claiming ownership");
-    xhci_bios_handoff(xhci);
     xhci_step(17);
 
-    // Silence the firmware's legacy-USB SMI handlers via the PCH PMC.
-    // Opt-in (-DUSB_PMC_SMI_DISARM): on boards whose firmware guards
-    // these registers the write wedges, and boards that arm legacy
-    // USB SMIs are vanishingly rare.
-#ifdef USB_PMC_SMI_DISARM
-    pch_disable_usb_smi();
-#endif
 #ifdef USB_EHCI_DISARM
     ehci_disarm_legacy();
 #endif
 
-    // Intel PCHs: route the ports to us.  Only AFTER the handoff -
-    // firmware USB SMIs must be silenced before these writes, or the
-    // SMI handler races us and freezes the board.
+    // Keep the Intel route switch in the same stage as the BIOS handoff:
+    // the board can stay EHCI-owned until we explicitly send it to xHCI,
+    // and doing this later leaves the controller half-owned while we probe.
     if (ven == PCI_VENDOR_INTEL)
         intel_usb_port_switchover(bus, dev, func, devid);
     xhci_step(18);
 
-    configure_xhci(xhci);
+    if (configure_xhci(xhci) != 0)
+        return -1;
 
 #ifdef USB_USE_INTERRUPTS
     /* Route the controller's PCI interrupt line to our dispatcher and
@@ -900,9 +1022,8 @@ static void xhci_process_events(struct usb_xhci_s *xhci)
             u32 port = ((etrb->ptr_low >> 24) & 0xff) - 1;
             // Read status, and clear port status change bits
             u32 portsc = xhci->pr[port].portsc;
-            u32 pclear = (((portsc & ~(XHCI_PORTSC_PED | XHCI_PORTSC_PR))
-                           & ~(XHCI_PORTSC_PLS_MASK << XHCI_PORTSC_PLS_SHIFT))
-                          | (1 << XHCI_PORTSC_PLS_SHIFT));
+            u32 pclear = xhci_portsc_neutral(portsc)
+                         | (portsc & XHCI_PORTSC_CHANGE_MASK);
             xhci->pr[port].portsc = pclear;
             break;
         }
@@ -955,14 +1076,17 @@ static int xhci_event_wait(struct usb_xhci_s *xhci,
 
 // Add a TRB to the given ring
 static void xhci_trb_fill(struct xhci_ring *ring,
-                          void *data, u32 xferlen, u32 flags)
+                          void *data, dma_addr_t data_dma,
+                          u32 xferlen, u32 flags)
 {
     struct xhci_trb *dst = &ring->ring[ring->nidx];
     if (flags & TRB_TR_IDT) {
         klibc.memcpy(&dst->ptr_low, data, xferlen);
     } else {
-        dst->ptr_low = (u32)data;
-        dst->ptr_high = 0;
+        if (!data_dma && data)
+            data_dma = usb_dma_to_bus(data);
+        dst->ptr_low = (u32)data_dma;
+        dst->ptr_high = (u32)(data_dma >> 32);
     }
     dst->status = xferlen;
     dst->control = flags | (ring->cs ? TRB_C : 0);
@@ -970,15 +1094,17 @@ static void xhci_trb_fill(struct xhci_ring *ring,
 
 // Queue a TRB onto a ring, wrapping ring as needed
 static void xhci_trb_queue(struct xhci_ring *ring,
-                           void *data, u32 xferlen, u32 flags)
+                           void *data, u32 xferlen, u32 flags,
+                           dma_addr_t data_dma)
 {
     if (ring->nidx >= XHCI_RING_ITEMS - 1) {
-        xhci_trb_fill(ring, ring->ring, 0, (TR_LINK << 10) | TRB_LK_TC);
+        xhci_trb_fill(ring, ring->ring, 0, 0,
+                      (TR_LINK << 10) | TRB_LK_TC);
         ring->nidx = 0;
         ring->cs ^= 1;
     }
 
-    xhci_trb_fill(ring, data, xferlen, flags);
+    xhci_trb_fill(ring, data, data_dma, xferlen, flags);
     ring->nidx++;
     usb_dma_flush(ring->ring, XHCI_RING_SIZE);
 }
@@ -1001,7 +1127,7 @@ static int xhci_cmd_submit(struct usb_xhci_s *xhci, struct xhci_inctx *inctx,
         usb_dma_flush(inctx, size);
     }
 
-    xhci_trb_queue(xhci->cmds, inctx, 0, flags);
+    xhci_trb_queue(xhci->cmds, inctx, 0, flags, 0);
     xhci_doorbell(xhci, 0, 0);
     int rc = xhci_event_wait(xhci, xhci->cmds, 1000);
     return rc;
@@ -1208,28 +1334,31 @@ struct usb_pipe *xhci_realloc_pipe(struct usbdevice_s *usbdev,
 
 // Submit a USB "setup" message request to the pipe's ring
 static void xhci_xfer_setup(struct xhci_pipe *pipe, int dir, void *cmd,
-                            void *data, int datalen)
+                            void *data, int datalen, dma_addr_t data_dma)
 {
     struct usb_xhci_s *xhci = container_of(pipe->pipe.cntl,
                                            struct usb_xhci_s, usb);
     xhci_trb_queue(&pipe->reqs, cmd, USB_CONTROL_SETUP_SIZE,
                    (TR_SETUP << 10) | TRB_TR_IDT
-                   | ((datalen ? (dir ? 3 : 2) : 0) << 16));
+                   | TRB_TR_CH
+                   | ((datalen ? (dir ? 3 : 2) : 0) << 16), 0);
     if (datalen)
         xhci_trb_queue(&pipe->reqs, data, datalen, (TR_DATA << 10)
-                       | ((dir ? 1 : 0) << 16));
+                       | TRB_TR_CH | TRB_TR_ISP
+                       | ((dir ? 1 : 0) << 16), data_dma);
     xhci_trb_queue(&pipe->reqs, NULL, 0, (TR_STATUS << 10) | TRB_TR_IOC
-                   | ((dir ? 0 : 1) << 16));
+                   | ((dir ? 0 : 1) << 16), 0);
     xhci_doorbell(xhci, pipe->slotid, pipe->epid);
 }
 
 // Submit a USB transfer request to the pipe's ring
 static void xhci_xfer_normal(struct xhci_pipe *pipe,
-                             void *data, int datalen)
+                             void *data, int datalen, dma_addr_t data_dma)
 {
     struct usb_xhci_s *xhci = container_of(pipe->pipe.cntl,
                                            struct usb_xhci_s, usb);
-    xhci_trb_queue(&pipe->reqs, data, datalen, (TR_NORMAL << 10) | TRB_TR_IOC);
+    xhci_trb_queue(&pipe->reqs, data, datalen,
+                   (TR_NORMAL << 10) | TRB_TR_IOC, data_dma);
     xhci_doorbell(xhci, pipe->slotid, pipe->epid);
 }
 
@@ -1239,19 +1368,39 @@ int xhci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
     struct xhci_pipe *pipe = container_of(p, struct xhci_pipe, pipe);
     struct usb_xhci_s *xhci = container_of(pipe->pipe.cntl,
                                            struct usb_xhci_s, usb);
+    struct usb_dma_map map;
+    dma_addr_t data_dma = 0;
+    int mapped = 0;
+
+    if (datalen < 0 || (datalen && !data))
+        return -1;
+    if (datalen) {
+        int dma_dir = dir ? USB_DMA_FROM_DEVICE : USB_DMA_TO_DEVICE;
+        data_dma = usb_dma_map_single(data, datalen, dma_dir, &map);
+        if (!data_dma) {
+            klog("XHCI", "could not DMA-map transfer buffer");
+            return -1;
+        }
+        mapped = 1;
+    }
 
     if (cmd) {
         const struct usb_ctrlrequest *req = cmd;
-        if (req->bRequest == USB_REQ_SET_ADDRESS)
+        if (req->bRequest == USB_REQ_SET_ADDRESS) {
             // Set address command sent during xhci_alloc_pipe.
+            if (mapped)
+                usb_dma_unmap_single(&map);
             return 0;
-        xhci_xfer_setup(pipe, dir, (void *)req, data, datalen);
+        }
+        xhci_xfer_setup(pipe, dir, (void *)req, data, datalen, data_dma);
     } else {
-        xhci_xfer_normal(pipe, data, datalen);
+        xhci_xfer_normal(pipe, data, datalen, data_dma);
     }
 
     int cc = xhci_event_wait(xhci, &pipe->reqs, usb_xfer_time(p, datalen));
-    if (cc != CC_SUCCESS) {
+    if (mapped && cc >= CC_SUCCESS)
+        usb_dma_unmap_single(&map);
+    if (cc != CC_SUCCESS && cc != CC_SHORT_PACKET) {
         klog("XHCI", "xfer failed (cc %d)", cc);
         return -1;
     }
@@ -1269,7 +1418,7 @@ int xhci_poll_intr(struct usb_pipe *p, void *data)
     int bufused = pipe->bufused;
 
     if (!bufused) {
-        xhci_xfer_normal(pipe, buf, len);
+        xhci_xfer_normal(pipe, buf, len, 0);
         pipe->bufused = 1;
         return -1;
     }
@@ -1279,6 +1428,6 @@ int xhci_poll_intr(struct usb_pipe *p, void *data)
         return -1;
     usb_dma_invalidate(buf, len);
     klibc.memcpy(data, buf, len);
-    xhci_xfer_normal(pipe, buf, len);
+    xhci_xfer_normal(pipe, buf, len, 0);
     return 0;
 }

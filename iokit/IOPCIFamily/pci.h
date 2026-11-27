@@ -56,6 +56,28 @@
 #define PCI_PROGIF_XHCI             0x30
 
 #define PCI_VENDOR_INTEL            0x8086
+#define PCI_VENDOR_AMD              0x1022
+#define PCI_VENDOR_NVIDIA           0x10DE
+#define PCI_VENDOR_AMD_ATI          0x1002
+#define PCI_VENDOR_REALTEK          0x10EC
+#define PCI_VENDOR_BROADCOM         0x14E4
+#define PCI_VENDOR_QUALCOMM         0x168C
+#define PCI_VENDOR_ASMEDIA          0x1B21
+#define PCI_VENDOR_RENESAS          0x1912
+#define PCI_VENDOR_FRESCO_LOGIC     0x1B73
+#define PCI_VENDOR_ETRON            0x1B6F
+#define PCI_VENDOR_NEC              0x1033
+#define PCI_VENDOR_VIA              0x1106
+#define PCI_VENDOR_QEMU             0x1234
+#define PCI_VENDOR_VMWARE           0x15AD
+#define PCI_VENDOR_VIRTIO           0x1AF4
+#define PCI_VENDOR_LOGITECH          0x046D
+#define PCI_VENDOR_HP                0x103C
+#define PCI_VENDOR_DELL              0x1028
+#define PCI_VENDOR_APPLE             0x106B
+#define PCI_VENDOR_SAMSUNG           0x144D
+#define PCI_VENDOR_MARVELL           0x1B4B
+#define PCI_VENDOR_LENOVO            0x17AA
 
 /* secondary bus number of a PCI-to-PCI bridge */
 #define PCI_SECONDARY_BUS           0x19
@@ -77,11 +99,15 @@ struct pci_device {
     u32 bar[6];
     u8  irq_line;
     int present;
+    u8  revision;
+    u16 subsystem_vendor_id;
+    u16 subsystem_device_id;
 };
 
 u32 pci_config_read(u8 bus, u8 dev, u8 func, u8 offset);
 u8   pci_config_read_byte(u8 bus, u8 dev, u8 func, u8 offset);
 void pci_config_write(u8 bus, u8 dev, u8 func, u8 offset, u32 val);
+void pci_config_write_word(u8 bus, u8 dev, u8 func, u8 offset, u16 val);
 int  pci_scan(void);
 /*
  * Find a device by class.  progif = 0xFF acts as a wildcard
@@ -90,6 +116,9 @@ int  pci_scan(void);
 int  pci_find_class(u8 clas_code, u8 subclass, u8 progif,
                     u8 *bus, u8 *dev, u8 *func);
 struct pci_device *pci_find_vendev(u16 vendor, u16 device);
+const char *pci_vendor_name(u16 vendor);
+const char *pci_device_name(u16 vendor, u16 device);
+const char *pci_class_name(u8 class_code, u8 subclass, u8 progif);
 void pci_list(void);
 struct pci_device *pci_get_device(int index);
 int  pci_device_count(void);

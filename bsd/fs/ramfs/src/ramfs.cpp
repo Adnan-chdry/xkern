@@ -92,10 +92,10 @@ int RamFS::remove(const char *name)
 void RamFS::list() const
 {
     klog("ramfs", "ramfs: %u files", m_count);
-    for (int i = 0; i < m_count; i++) {
-        klog("ramfs", "  /%s (%u bytes)", m_files[i].name, m_files[i].size);
-    }
+    //for (int i = 0; i < m_count; i++) {
+      //  klog("ramfs", "  /%s (%u bytes)", m_files[i].name, m_files[i].size);
 }
+//}
 
 RamFS *ramfs_global()
 {

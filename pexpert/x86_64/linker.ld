@@ -1,3 +1,5 @@
+OUTPUT_FORMAT("elf64-x86-64")
+OUTPUT_ARCH(i386:x86-64)
 ENTRY(_start)
 
 SECTIONS {
@@ -47,13 +49,6 @@ SECTIONS {
         *(.bss.*)
     }
 
-    /*
-     * Embedded install payload (bootable install image).  Written by
-     * scripts/gen_payload.sh; see devkits/gpukit/payload/install_payload.S.
-     * Kept after .bss in its own loadable segment so the plain kernel
-     * (no payload) and the install kernel (payload embedded) differ only
-     * by this section's file content.
-     */
     .install_payload : ALIGN(16) {
         KEEP(*(.install_payload))
     }

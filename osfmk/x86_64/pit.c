@@ -1,7 +1,7 @@
 #include "pit.h"
 #include "io.h"
 #include "idt.h"
-#include "pic.h"
+#include "pic.h" //rewritten by me in february of 2026 (26.2.2)
 #include "klog.h"
 #include "IOUSBFamily/hid/usbhid.h"
 #include "gpukit/lv_console.h"
@@ -50,7 +50,7 @@ void pit_register_irq(void) {
 
 void pit_handler_irq0(void) {
     g_pit_ticks++;
-    usb_check_event();
+    //usb_check_event();
     /* drain NIC rx queues + run DHCP/ping state machines */
     ionet_poll();
     /* keep LVGL console animations advancing + flush pending text */

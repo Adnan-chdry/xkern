@@ -4,11 +4,6 @@
 #include "klog.h"
 
 
-
-/* ---------------------------------------------------------
- * Configuration
- * --------------------------------------------------------- */
-
 #define SMBIOS_SCAN_START  0x000F0000UL
 #define SMBIOS_SCAN_END    0x00100000UL
 
@@ -18,10 +13,6 @@
 #define SMBIOS_TYPE_PROCESSOR  4
 #define SMBIOS_TYPE_MEMORY     17
 
-
-/* ---------------------------------------------------------
- * SMBIOS Entry Point Structures
- * --------------------------------------------------------- */
 
 struct smbios2_entry {
     char     anchor[4];          /* "_SM_" */
@@ -56,20 +47,12 @@ struct smbios3_entry {
 } __attribute__((packed));
 
 
-/* ---------------------------------------------------------
- * SMBIOS Structure Header
- * --------------------------------------------------------- */
-
 struct smbios_header {
     uint8_t  type;
     uint8_t  length;
     uint16_t handle;
 } __attribute__((packed));
 
-
-/* ---------------------------------------------------------
- * Parsed SMBIOS information
- * --------------------------------------------------------- */
 
 struct smbios_info {
     uint64_t table_address;
@@ -82,10 +65,6 @@ struct smbios_info {
     int version3;
 };
 
-
-/* ---------------------------------------------------------
- * Utility functions
- * --------------------------------------------------------- */
 
 static int smbios_memcmp(const void *a, const char *b, size_t len)
 {
@@ -112,9 +91,6 @@ static int smbios_checksum(const void *ptr, size_t len)
 }
 
 
-/* ---------------------------------------------------------
- * Find SMBIOS entry point
- * --------------------------------------------------------- */
 
 int smbios_init(struct smbios_info *info)
 {
@@ -436,7 +412,7 @@ void smbios_print_system(const struct smbios_info *info)
      * offset 7 = Serial Number string index
      */
     if (h->length < 8) {
-        klog_lvl(KLOG_WARNING, "smbios", "Invalid Type 1 structure");
+        klog_lvl("smbios", "Invalid Type 1 structure");
         return;
     }
 
@@ -492,7 +468,7 @@ void smbios_print_bios(const struct smbios_info *info)
     }
 
     if (h->length < 8) {
-        klog_lvl(KLOG_WARNING, "smbios", "Invalid Type 0 structure");
+        klog_lvl("smbios", "Invalid Type 0 structure");
         return;
     }
 
@@ -575,7 +551,7 @@ void smbios_test(void)
     klog("smbios", "Searching for SMBIOS...");
 
     if (!smbios_init(&info)) {
-        klog_lvl(KLOG_ERR, "smbios", "SMBIOS not found.");
+        klog_lvl("smbios", "SMBIOS not found.");
         return;
     }
 

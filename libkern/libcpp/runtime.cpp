@@ -73,7 +73,7 @@ void *operator new(size_t size)
     if (size == 0) size = 1;
     void *p = heap_alloc(static_cast<u32>(size));
     if (!p) {
-        klog_lvl(KLOG_ERR, "libcpp", "operator new: out of memory (%u bytes)", (u32)size);
+        klog_lvl(  "libcpp", "operator new: out of memory (%u bytes)", (u32)size);
         for (;;) asm volatile ("hlt");
     }
     return p;
@@ -135,7 +135,7 @@ static u32 g_atexit_count = 0;
 int __cxa_atexit(void (*dtor)(void *), void *obj, void *dso)
 {
     if (g_atexit_count >= ATEXIT_MAX) {
-        klog_lvl(KLOG_ERR, "libcpp", "__cxa_atexit: table full");
+        klog_lvl(  "libcpp", "__cxa_atexit: table full");
         return -1;
     }
     g_atexit_table[g_atexit_count].dtor = dtor;
@@ -169,13 +169,13 @@ void __cxa_finalize(void *dso)
 
 void __cxa_pure_virtual(void)
 {
-    klog_lvl(KLOG_ERR, "libcpp", "__cxa_pure_virtual: called!");
+    klog_lvl(  "libcpp", "__cxa_pure_virtual: called!");
     for (;;) asm volatile ("hlt");
 }
 
 void __cxa_deleted_virtual(void)
 {
-    klog_lvl(KLOG_ERR, "libcpp", "__cxa_deleted_virtual: called!");
+    klog_lvl(  "libcpp", "__cxa_deleted_virtual: called!");
     for (;;) asm volatile ("hlt");
 }
 
@@ -194,7 +194,7 @@ int __cxa_guard_acquire(long *guard)
             idx = next_guard++;
             *guard = idx;
         } else {
-            klog_lvl(KLOG_ERR, "libcpp", "__cxa_guard_acquire: table full");
+            klog_lvl(  "libcpp", "__cxa_guard_acquire: table full");
             return 0;
         }
     }

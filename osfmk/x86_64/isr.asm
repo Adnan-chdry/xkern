@@ -54,6 +54,7 @@ section .text
 
 global irq0_handler
 global irq0_resume
+global sched_task_start
 global irq1_handler
 global irq12_handler
 global sched_switch
@@ -129,9 +130,14 @@ irq0_handler:
     call sched_switch
 .skip_sched:
 irq0_resume:
-    mov dword [0xFEE000B0], 0     ; LAPIC EOI
+    mov eax, 0xFEE000B0
+    mov dword [rax], 0             ; LAPIC EOI
     mov al, 0x20
     out 0x20, al
+    POPALL
+    iretq
+
+sched_task_start:
     POPALL
     iretq
 
@@ -211,7 +217,8 @@ syscall_handler:
 irq1_handler:
     PUSHALL
     call atkbd_handler_irq1
-    mov dword [0xFEE000B0], 0     ; LAPIC EOI
+    mov eax, 0xFEE000B0
+    mov dword [rax], 0             ; LAPIC EOI
     mov al, 0x20
     out 0x20, al
     POPALL
@@ -220,7 +227,8 @@ irq1_handler:
 irq12_handler:
     PUSHALL
     call atmouse_handler_irq12
-    mov dword [0xFEE000B0], 0     ; LAPIC EOI
+    mov eax, 0xFEE000B0
+    mov dword [rax], 0             ; LAPIC EOI
     mov al, 0x20
     out 0x20, al
     out 0xA0, al
@@ -230,7 +238,8 @@ irq12_handler:
 %macro DEF_IRQ 1
 irq_default_%1:
     PUSHALL
-    mov dword [0xFEE000B0], 0     ; LAPIC EOI
+    mov eax, 0xFEE000B0
+    mov dword [rax], 0             ; LAPIC EOI
     mov al, 0x20
     out 0x20, al
     %if %1 >= 8

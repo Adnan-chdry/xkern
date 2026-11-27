@@ -22,7 +22,7 @@ int Inode::read(class Disk &disk, const Superblock &sb, u32 inode_no)
     (void)disk;
     (void)sb;
     if (inode_no == 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "inode: invalid inode number 0");
+        klog_lvl( "bsd.ext3", "inode: invalid inode number 0");
         return -1;
     }
     m_number = inode_no;
@@ -33,7 +33,7 @@ int Inode::read_from_disk(class Disk &disk, const Superblock &sb,
                            const BlockGroupDescriptorTable &bgt, u32 inode_no)
 {
     if (inode_no == 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "inode: invalid inode number 0");
+        klog_lvl(  "bsd.ext3", "inode: invalid inode number 0");
         return -1;
     }
 
@@ -44,7 +44,7 @@ int Inode::read_from_disk(class Disk &disk, const Superblock &sb,
 
     u32 inode_table_blk = bgt.inode_table(group);
     if (inode_table_blk == 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "inode: no inode table for group %u", group);
+        klog_lvl(  "bsd.ext3", "inode: no inode table for group %u", group);
         return -1;
     }
 
@@ -54,7 +54,7 @@ int Inode::read_from_disk(class Disk &disk, const Superblock &sb,
 
     u8 block_buf[EXT3_MAX_BLOCK_SIZE];
     if (disk.read_block(block_no, sb.block_size(), block_buf) != 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "inode: failed to read block %u", block_no);
+        klog_lvl(  "bsd.ext3", "inode: failed to read block %u", block_no);
         return -1;
     }
 

@@ -13,13 +13,13 @@ extern "C" {
 
 extern const char version[];
 extern const char ostype[];
-extern const char osrelease[];
+extern const char kernrelease[];
 extern const char arch[];
 extern const char lang[];
 
-extern const int osrelease_major;
-extern const int osrelease_minor;
-extern const int osrelease_rev;
+extern const int kernrelease_major;
+extern const int kernrelease_minor;
+extern const int kernrelease_rev;
 
 #ifdef __cplusplus
 }

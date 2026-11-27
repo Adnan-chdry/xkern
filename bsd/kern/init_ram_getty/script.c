@@ -1,281 +1,209 @@
 #include "init_ram_getty.h"
-#include "stdio.h"
-#include "string.h"
-#include "stdlib.h"
-#include "vga.h"
-#include "syscall.h"
-#include "elf.h"
+#include "kernel.h"
 #include "klibc.h"
-#include "klog.h"
+#include "vga.h"
+#include "tsc.h"
+#include "osd.h"
 
-#define CPIO_NEWC_HEADER 110
-#define SCRIPT_DATA_MAX  8
+#define SCRIPT_DATA_SLOTS PROC_MAX_TASKS
 
-static struct ramfs *g_fs;
-static struct script_task_data g_script_data[SCRIPT_DATA_MAX];
-static int g_script_data_count;
+static struct ramfs *g_script_fs;
+static struct script_task_data g_script_data[SCRIPT_DATA_SLOTS];
+static u32 g_script_data_count;
 
 void script_set_fs(struct ramfs *fs)
 {
-    g_fs = fs;
+    g_script_fs = fs;
 }
 
 struct script_task_data *script_task_data_new(void)
 {
-    struct script_task_data *d;
+    struct script_task_data *data;
 
-    if (g_script_data_count >= SCRIPT_DATA_MAX)
+    if (g_script_data_count >= SCRIPT_DATA_SLOTS)
         return 0;
-
-    d = &g_script_data[g_script_data_count++];
-    d->path[0] = '\0';
-    return d;
-}
-
-static int read_line(char *buf, int size)
-{
-    int i = 0;
-
-    for (;;) {
-        int c = klibc.getchar();
-        if (c == '\n')
-            break;
-        if (c == '\b') {
-            if (i > 0)
-                i--;
-            continue;
-        }
-        if (c < 32 || c > 126)
-            continue;
-        if (i < size - 1)
-            buf[i++] = (char)c;
-    }
-    buf[i] = '\0';
-    return i;
+    data = &g_script_data[g_script_data_count++];
+    data->path[0] = '\0';
+    return data;
 }
 
 int script_tokenize(char *line, char *argv[])
 {
     int argc = 0;
+    char *src = line;
+    char *dst = line;
 
-    while (*line) {
-        while (*line == ' ' || *line == '\t')
-            line++;
-        if (!*line)
+    while (*src) {
+        int quote = 0;
+
+        while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n')
+            src++;
+        if (!*src)
             break;
-        if (argc < INIT_TOKENS_MAX - 1)
-            argv[argc++] = line;
-        while (*line && *line != ' ' && *line != '\t')
-            line++;
-        if (*line) {
-            *line = '\0';
-            line++;
+        if (argc >= INIT_TOKENS_MAX)
+            break;
+        argv[argc++] = dst;
+
+        while (*src) {
+            char c = *src++;
+
+            if (quote) {
+                if (c == quote)
+                    quote = 0;
+                else
+                    *dst++ = c;
+            } else if (c == '\'' || c == '"') {
+                quote = c;
+            } else if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                break;
+            } else {
+                *dst++ = c;
+            }
         }
+        *dst++ = '\0';
     }
-    argv[argc] = 0;
     return argc;
 }
 
-static int cmd_spawn(const char *path)
+void getty_sleep_ms(u32 ms)
 {
-    struct script_task_data *d = script_task_data_new();
+    u64 deadline = tsc_ms() + ms;
 
-    if (!d) {
-        klog_lvl(KLOG_ERR, "launchd", "spawn: table full");
-        return 0;
-    }
-    klibc.strncpy(d->path, path, RAMFS_NAME_MAX - 1);
-    d->path[RAMFS_NAME_MAX - 1] = '\0';
-    if (!task_create(path, script_task_main, d))
-        klog_lvl(KLOG_ERR, "launchd", "spawn: task table full");
-    return 0;
+    while (tsc_ms() < deadline)
+        asm volatile ("pause");
 }
 
-int spawn_task(const char *path, const char *argline)
+int script_exec(int argc, char *argv[])
 {
-    struct ramfs_file *f = ramfs_lookup(g_fs, path);
-    u64 entry;
+    int i;
 
-    if (!f) {
-        klog_lvl(KLOG_ERR, "launchd", "init: '%s' not found", path);
-        return -1;
-    }
-
-    if (elf_valid(f->data, f->size)) {
-        struct task *t = task_alloc(path, 0);
-        u64 argc, argv;
-
-        if (!t) {
-            klog_lvl(KLOG_ERR, "launchd", "init: task table full");
-            return -1;
-        }
-        if (elf_load_pd(t->cr3, f->data, f->size, &entry, 0, 0) != 0) {
-            t->state = TASK_ZOMBIE;
-            klog_lvl(KLOG_ERR, "launchd", "init: '%s' is not a loadable ELF", path);
-            return -1;
-        }
-        argv = task_build_argv(t, argline, &argc);
-        task_set_entry(t, (void (*)(void))entry, argc, argv);
+    if (argc == 0)
         return 0;
-    }
-
-    return cmd_spawn(path);
-}
-
-int script_exec(struct ramfs *fs, int argc, char *argv[])
-{
-    int id = valid_command(argv[0]);
-
-    if (id == CMD_UNKNOWN || !valid_args(argv[0], argc - 1)) {
-        klog_lvl(KLOG_WARNING, "launchd", "init: invalid command '%s'", argv[0]);
-        return 0;
-    }
-
-    switch (id) {
-    case CMD_ECHO: {
-        char b[INIT_LINE_MAX];
-        int pos = 0;
-        int i;
-        for (i = 1; i < argc; i++) {
-            const char *a = argv[i];
-            if (i > 1 && pos < (int)sizeof(b) - 1)
-                b[pos++] = ' ';
-            while (*a && pos < (int)sizeof(b) - 1)
-                b[pos++] = *a++;
-        }
-        if (pos < (int)sizeof(b) - 1)
-            b[pos++] = '\n';
-        sys_write(1, b, (u32)pos);
-        return 0;
-    }
-    case CMD_CLEAR:
+    if (klibc.strcmp(argv[0], "clear") == 0) {
         vga_clear();
-        return 0;
-    case CMD_VERSION:
-        klibc.printf("XKERN initram getty v0.1\n");
-        return 0;
-    case CMD_LIST: {
-        char b[128];
-        if (argc > 1 && klibc.strcmp(argv[1], "/proc") == 0) {
-            procfs_list(b, sizeof(b));
-            klibc.printf("%s", b);
-        } else {
-            ramfs_list(fs);
+    } else if (klibc.strcmp(argv[0], "echo") == 0) {
+        for (i = 1; i < argc; i++) {
+            if (i > 1)
+                klibc.printf(" ");
+            klibc.printf("%s", argv[i]);
         }
-        return 0;
-    }
-    case CMD_READ: {
-        char b[512];
-        int fd;
-        int n;
+        klibc.printf("\n");
+    } else if (klibc.strcmp(argv[0], "version") == 0) {
+        klibc.printf("%s\n", version);
+    } else if (klibc.strcmp(argv[0], "pid") == 0) {
+        klibc.printf("pid %u\n", g_cur_task ? g_cur_task->pid : 0);
+    } else if (klibc.strcmp(argv[0], "list") == 0) {
+        if (g_script_fs)
+            ramfs_list(g_script_fs);
+    } else if (klibc.strcmp(argv[0], "read") == 0 && argc > 1) {
+        struct ramfs_file *file = ramfs_lookup(g_script_fs, argv[1]);
 
-        fd = (int)sys_open(argv[1], 0);
-        if (fd < 0) {
-            klibc.printf("init: '%s' not found\n", argv[1]);
-            return 0;
-        }
-        n = (int)sys_read((u32)fd, b, (u32)sizeof(b));
-        sys_close((u32)fd);
-        if (n > 0) {
-            b[n] = '\0';
-            klibc.printf("%s", b);
-        }
+        if (!file)
+            return -1;
+        for (i = 0; i < (int)file->size; i++)
+            klibc.printf("%c", file->data[i]);
         return 0;
-    }
-    case CMD_PID:
-        klibc.printf("pid %u (%s)\n", sys_getpid(), g_cur_task->name);
-        return 0;
-    case CMD_SLEEP:
-        sys_sleep((u32)klibc.atoi(argv[1]));
-        return 0;
-    case CMD_SPAWN: {
-        u32 i;
-        char argline[INIT_LINE_MAX];
-        int pos = 0;
+    } else if (klibc.strcmp(argv[0], "sleep") == 0 && argc > 1) {
+        u32 ms = 0;
+        const char *p = argv[1];
 
-        argline[0] = '\0';
-        for (i = 1; i < (u32)argc; i++) {
-            const char *a = argv[i];
-            if (pos > 0)
-                argline[pos++] = ' ';
-            while (*a && pos < INIT_LINE_MAX - 1)
-                argline[pos++] = *a++;
+        while (*p >= '0' && *p <= '9')
+            ms = ms * 10 + (u32)(*p++ - '0');
+        getty_sleep_ms(ms);
+    } else if (klibc.strcmp(argv[0], "spawn") == 0 && argc > 1) {
+        char args[INIT_LINE_MAX];
+        u32 pos = 0;
+
+        args[0] = '\0';
+        for (i = 1; i < argc && pos < sizeof(args) - 1; i++) {
+            u32 len = (u32)klibc.strlen(argv[i]);
+
+            if (i > 1 && pos < sizeof(args) - 1)
+                args[pos++] = ' ';
+            if (len > sizeof(args) - 1 - pos)
+                len = sizeof(args) - 1 - pos;
+            klibc.memcpy(args + pos, argv[i], len);
+            pos += len;
         }
-        argline[pos] = '\0';
-        spawn_task(argv[1], argline);
-        return 0;
-    }
-    case CMD_SHELL:
-        script_shell(fs);
-        return 0;
-    case CMD_IDLE:
+        args[pos] = '\0';
+        return spawn_task(argv[1], args);
+    } else if (klibc.strcmp(argv[0], "app") == 0) {
+        return osd_run_app(argc > 1 ? argv[1] : OSD_INIT_APP_PATH);
+    } else if (klibc.strcmp(argv[0], "idle") == 0) {
         for (;;)
             asm volatile ("sti; hlt");
-        return 0;
-    case CMD_EXIT:
-        return 1;
-    }
-    return 0;
-}
-
-int script_run(struct ramfs *fs, const char *path)
-{
-    struct ramfs_file *f = ramfs_lookup(fs, path);
-    char *buf, *line;
-
-    if (!f) {
-        klog_lvl(KLOG_ERR, "launchd", "init: '%s' not found", path);
+    } else if (klibc.strcmp(argv[0], "exit") == 0) {
+        task_exit(argc > 1 ? (u32)argv[1][0] : 0);
+    }else if(klibc.strcmp(argv[0], "panic.if.ret")==0) {
+        klog("task","task returned unfortunetly");
+        panic("init returned");
+    }else {
+        klibc.printf("unknown init command: %s\n", argv[0]);
         return -1;
     }
+    return 0;
+}
 
-    buf = (char *)f->data;
-    line = buf;
+int script_run(const char *path)
+{
+    struct ramfs_file *file;
+    char line[INIT_LINE_MAX];
+    u32 line_len = 0;
+    u32 i;
 
-    while (line && *line) {
-        char *argv[INIT_TOKENS_MAX];
-        char *nl = klibc.strchr(line, '\n');
-        int argc;
+    if (!g_script_fs)
+        return -1;
+    file = ramfs_lookup(g_script_fs, path);
+    if (!file)
+        return -1;
 
-        if (nl)
-            *nl = '\0';
-        argc = script_tokenize(line, argv);
-        if (argc > 0) {
-            if (script_exec(fs, argc, argv) != 0)
-                return 1;
+    for (i = 0; i <= file->size; i++) {
+        char c = i == file->size ? '\n' : (char)file->data[i];
+
+        if (c == '\n' || line_len == sizeof(line) - 1) {
+            char *argv[INIT_TOKENS_MAX];
+
+            line[line_len] = '\0';
+            script_exec(script_tokenize(line, argv), argv);
+            line_len = 0;
+        } else if (c != '\r') {
+            line[line_len++] = c;
         }
-        if (!nl)
-            break;
-        line = nl + 1;
     }
     return 0;
 }
 
-void script_shell(struct ramfs *fs)
+void script_shell(void)
 {
     char line[INIT_LINE_MAX];
-
-    klibc.printf("getty shell on initram, type 'exit' to stop\n");
+    u32 len = 0;
 
     for (;;) {
-        char *argv[INIT_TOKENS_MAX];
-        int argc;
+        int c;
 
-        klibc.printf("$ ");
-        read_line(line, sizeof(line));
-        argc = script_tokenize(line, argv);
-        if (argc > 0) {
-            if (script_exec(fs, argc, argv) != 0)
-                break;
+        klibc.printf("user0@ ");
+        len = 0;
+        while ((c = getchar()) != '\n' && c != '\r') {
+            if (c == '\b') {
+                if (len)
+                    len--;
+            } else if (len < sizeof(line) - 1) {
+                line[len++] = (char)c;
+            }
+        }
+        line[len] = '\0';
+        {
+            char *argv[INIT_TOKENS_MAX];
+            script_exec(script_tokenize(line, argv), argv);
         }
     }
 }
 
 void script_task_main(void)
 {
-    struct script_task_data *d = (struct script_task_data *)g_cur_task->arg;
+    struct script_task_data *data = g_cur_task->arg;
 
-    klibc.printf("[%u] %s: start\n", g_cur_task->pid, g_cur_task->name);
-    script_run(g_fs, d->path);
-    klibc.printf("[%u] %s: done, exiting\n", g_cur_task->pid, g_cur_task->name);
-    sys_exit(0);
+    if (data)
+        script_run(data->path);
+    task_exit(0);
 }

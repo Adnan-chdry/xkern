@@ -23,7 +23,7 @@ int Directory::read(class Disk &disk, const Superblock &sb, const Inode &inode)
     free();
 
     if (!inode.is_dir()) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "dir: inode is not a directory");
+        klog_lvl(  "bsd.ext3", "dir: inode is not a directory");
         return -1;
     }
 
@@ -34,7 +34,7 @@ int Directory::read(class Disk &disk, const Superblock &sb, const Inode &inode)
     u32 alloc = (m_size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     u64 addr = pmm_alloc();
     if (addr == 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "dir: out of memory (%u bytes)", m_size);
+        klog_lvl(  "bsd.ext3", "dir: out of memory (%u bytes)", m_size);
         return -1;
     }
     m_data = (u8 *)addr;
@@ -42,7 +42,7 @@ int Directory::read(class Disk &disk, const Superblock &sb, const Inode &inode)
 
     int bytes = inode.read_data(disk, sb, 0, m_size, m_data);
     if (bytes <= 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "dir: failed to read directory data");
+        klog_lvl(  "bsd.ext3", "dir: failed to read directory data");
         pmm_free(addr);
         m_data = nullptr;
         return -1;

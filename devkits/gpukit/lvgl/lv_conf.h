@@ -20,9 +20,10 @@
  *====================*/
 #define LV_MEM_CUSTOM 0
 #if LV_MEM_CUSTOM == 0
-    #define LV_MEM_SIZE (4U * 1024U * 1024U)
+    //#define LV_MEM_SIZE (4U * 1024U * 1024U)
+    #define LV_MEM_SIZE (4U * 2048U * 2048U)
     #define LV_MEM_ADR  0
-    #define LV_MEM_BUF_MAX_NUM 16
+    #define LV_MEM_BUF_MAX_NUM 32
 #endif
 
 /*====================
@@ -42,7 +43,7 @@
  *====================*/
 #define LV_DRAW_COMPLEX 1
 #if LV_DRAW_COMPLEX
-    #define LV_SHADOW_CACHE_SIZE 0
+    #define LV_SHADOW_CACHE_SIZE 4
     #define LV_CIRCLE_CACHE_SIZE 4
 #endif
 #define LV_USE_DRAW_MASKS 1
@@ -57,7 +58,7 @@
 #define LV_USE_GPU_SDL         0
 
 /* LOG */
-#define LV_USE_LOG 0
+#define LV_USE_LOG 1 //modified on 9:27 pm 2026 oct 29
 
 /* ASSERT */
 #define LV_USE_ASSERT_NULL          0

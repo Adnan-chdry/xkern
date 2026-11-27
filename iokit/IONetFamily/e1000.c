@@ -173,7 +173,7 @@ static void e1000_read_mac(void)
         (!(w[0] | w[1] | w[2]))) {
         static const u8 def[NET_ETH_ALEN] =
             { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
-        klog_lvl(KLOG_WARNING, "net.e1000",
+        klog_lvl(  "net.e1000",
                  "eeprom read failed, using default MAC");
         for (int i = 0; i < NET_ETH_ALEN; i++)
             g_net_mac.b[i] = def[i];
@@ -254,7 +254,7 @@ static int e1000_send(const void *frame, u32 len)
         asm volatile ("pause");
     }
 
-    klog_lvl(KLOG_WARNING, "net.e1000", "tx timeout (dd never set)");
+    klog_lvl(  "e1000", "tx timeout (dd never set)");
     return -1;
 }
 
@@ -297,7 +297,7 @@ int e1000_init(void)
 
     pdev = e1000_probe();
     if (!pdev) {
-        klog("net.e1000", "no supported device found");
+        klog("e1000", "no supported device found");
         return -1;
     }
 
@@ -309,7 +309,7 @@ int e1000_init(void)
 
     bar0 = pdev->bar[0];
     if (bar0 & 0x1) {
-        klog_lvl(KLOG_ERR, "net.e1000", "BAR0 is IO, expected MMIO");
+        klog_lvl(  "e1000", "BAR0 is IO, expected MMIO");
         return -1;
     }
     u32 mmio_phys = bar0 & ~0xFu;
@@ -383,7 +383,7 @@ int e1000_init(void)
     ops.poll_rx = e1000_poll;
     g_netdev = &ops;
 
-    klog("net.e1000", "%04x:%04x bus %u dev %u func %u, mac %02x:%02x:%02x:%02x:%02x:%02x",
+    klog("e1000", "%04x:%04x bus %u dev %u func %u, mac %02x:%02x:%02x:%02x:%02x:%02x",
          pdev->vendor_id, pdev->device_id,
          pdev->bus, pdev->dev, pdev->func,
          g_net_mac.b[0], g_net_mac.b[1], g_net_mac.b[2],

@@ -21,7 +21,7 @@ int Disk::open(const char *dev_name)
 {
     m_dev = devfs_find(dev_name);
     if (!m_dev) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "disk: device '%s' not found", dev_name);
+        klog_lvl(  "bsd.ext3", "disk: device '%s' not found", dev_name);
         return -1;
     }
 
@@ -49,7 +49,7 @@ int Disk::read_sectors(u32 lba, u32 count, void *buf)
         return -1;
 
     if (lba + count > m_total_sectors) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "disk: read beyond end (lba=%u, cnt=%u, total=%u)",
+        klog_lvl( "bsd.ext3", "disk: read beyond end (lba=%u, cnt=%u, total=%u)",
                  lba, count, m_total_sectors);
         return -1;
     }
@@ -61,7 +61,7 @@ int Disk::read_sectors(u32 lba, u32 count, void *buf)
     while (remaining > 0) {
         u8 batch = (remaining > max_sectors) ? max_sectors : (u8)remaining;
         if (m_dev->read(m_dev, lba, batch, ptr) != 0) {
-            klog_lvl(KLOG_ERR, "bsd.ext3", "disk: read failed at lba=%u", lba);
+            klog_lvl(  "bsd.ext3", "disk: read failed at lba=%u", lba);
             return -1;
         }
         lba += batch;
@@ -86,7 +86,7 @@ int Disk::write_sectors(u32 lba, u32 count, const void *buf)
     while (remaining > 0) {
         u8 batch = (remaining > max_sectors) ? max_sectors : (u8)remaining;
         if (m_dev->write(m_dev, lba, batch, (void *)ptr) != 0) {
-            klog_lvl(KLOG_ERR, "bsd.ext3", "disk: write failed at lba=%u", lba);
+            klog_lvl(  "bsd.ext3", "disk: write failed at lba=%u", lba);
             return -1;
         }
         lba += batch;

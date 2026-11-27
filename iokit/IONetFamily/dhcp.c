@@ -196,11 +196,11 @@ void dhcp_poll(void)
         return;
 
     if (dh_state == DH_DISCOVERING) {
-        klog("net.dhcp", "sending DISCOVER");
+        //klog("net.dhcp", "sending DISCOVER");
         dhcp_send(DHCPDISCOVER, 0, 0);
         dh_next_try_ms = now + 4000;
     } else if (dh_state == DH_REQUESTING) {
-        klog("net.dhcp", "sending REQUEST");
+        //klog("net.dhcp", "sending REQUEST");
         dhcp_send(DHCPREQUEST, dh_offer_ip, dh_srv_id);
         dh_next_try_ms = now + 4000;
     }

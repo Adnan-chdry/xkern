@@ -1,47 +1,63 @@
 /**
  * lv_console.c - LVGL-based kernel console for XKERN.
  *
- * A single full-screen lv_label acts as a terminal.  printf() feeds
+ * A single full-screen lv_label acts as a terminal. printf() feeds
  * characters into a history window; lv_console_pump() pushes the window
  * into the label and scrolls to the bottom.
  *
+ * Font: custom 8x16 monospace bitmap font.
+ *
+ * Cursor: an 8x16 block glyph appended to the rendered text
+ * (cursor_block_console.c). It is solid while output streams and
+ * blinks at ~2 Hz once idle; it costs no allocation and no object,
+ * and LVGL places it on the last cell through the normal wrap and
+ * scroll paths.
+ *
  * Scrolling: while output is actively streaming the scroll animates
- * (LV_ANIM_ON) for smooth motion.  Once output goes idle (>200 ms
- * without a character) the scroll snaps (LV_ANIM_OFF) so the very end
- * of the log is always fully visible - important because LVGL
- * animations only advance while lv_timer_handler() runs.
+ * (LV_ANIM_ON) for smooth motion. Once output goes idle (>200 ms
+ * without a character) the scroll snaps (LV_ANIM_OFF).
  *
- * The PIT tick handler also calls lv_console_pump(): it is throttled,
- * reentrancy-safe (print path vs IRQ) and becomes a no-op once the log
- * has settled, so idle ticks cost nothing.
+ * The PIT tick handler may also call lv_console_pump(). It is
+ * throttled and reentrancy-safe.
  *
- * If the framebuffer is missing, lv_console_start() is never called and
- * lv_console_active() stays 0 - printf falls back to the VGA console.
+ * If the framebuffer is missing, lv_console_start() is never called
+ * and lv_console_active() stays 0.
  */
+
 #include "lvgl.h"
 #include "gpukit/lv_port.h"
 #include "gpukit/lv_console.h"
+#include "lv_font_console_8x16.h"
+#include "cursor_block_console.h"
 #include "tsc.h"
 
-/* history window kept in the label (chars) */
-#define CON_KEEP    16384
-/* min ms between pumps */
-#define CON_PUMP_MS 30
-/* ms of print silence after which we snap-scroll instead of animating */
-#define CON_IDLE_MS 200
+//defined colors for console
+#define GREY_CON 0xA0A0A0
+#define WHITE_CON 0xFFFFFF
 
-static char     con_buf[CON_KEEP + 1];  /* history ('\0'-terminated) */
-static u32      con_len;
-static u64      total_chars;            /* monotonically increases forever */
-static int      con_active;
-static u64      last_char_ms;
-static u64      last_pump_ms;
-static volatile int con_pumping;        /* reentrancy guard (print vs IRQ) */
+/* History window kept in the label (characters). */
+#define CON_KEEP       65536// prev val:16384
 
-/* state from the previous render cycle */
-static u64      rendered_total;
-static s32      cached_target;
-static int      anim_pending;
+/* Minimum milliseconds between pumps. */
+#define CON_PUMP_MS    30
+
+/* Print silence before snapping instead of animating. */
+#define CON_IDLE_MS    0 //200
+
+static char con_buf[CON_KEEP + 1];
+static u32  con_len;
+static u64  total_chars;
+static int  con_active;
+
+static u64 last_char_ms;
+static u64 last_pump_ms;
+
+static volatile int con_pumping;
+
+/* State from the previous render cycle. */
+static u64 rendered_total;
+static s32 cached_target;
+static int anim_pending;
 
 static lv_obj_t *con_label;
 
@@ -50,15 +66,15 @@ static void pump_settle(u32 max_ms)
     u64 start = tsc_ms();
 
     /*
-     * Advance LVGL timers until the scroll animation reaches the target
-     * (bounded by max_ms).  This makes every pump self-contained: the
-     * glide always completes even if no timer ever runs again.
+     * Advance LVGL timers until the scroll reaches its target,
+     * bounded by max_ms.
      */
     for (;;) {
         lv_timer_handler();
 
         if ((s32)lv_obj_get_scroll_y(lv_scr_act()) == cached_target)
             break;
+
         if ((u64)(tsc_ms() - start) >= max_ms)
             break;
     }
@@ -79,18 +95,37 @@ int lv_console_start(u32 width, u32 height)
     lv_port_init(width, height);
 
     scr = lv_scr_act();
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-    lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
+
+    lv_obj_set_style_bg_color(
+        scr, lv_color_hex(0x000000), 0);
+
+    lv_obj_set_style_bg_opa(
+        scr, LV_OPA_COVER, 0);
+
+    lv_obj_set_scrollbar_mode(
+        scr, LV_SCROLLBAR_MODE_OFF);
 
     con_label = lv_label_create(scr);
-    lv_label_set_long_mode(con_label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_pos(con_label, 8, 12);
-    lv_obj_set_width(con_label, (lv_coord_t)width - 16);
+
+    lv_label_set_long_mode(
+        con_label, LV_LABEL_LONG_WRAP);
+
+    lv_obj_set_pos(con_label, 8, 16);
+
+    lv_obj_set_width(
+        con_label, (lv_coord_t)width - 16);
+
     lv_label_set_text(con_label, "");
-    lv_obj_set_style_text_color(con_label, lv_color_hex(0xA0A0A0), 0);
-    /* 8px monospace bitmap font: maximum rows/columns for log output */
-    lv_obj_set_style_text_font(con_label, &lv_font_unscii_8, 0);
+
+    lv_obj_set_style_text_color(
+        con_label, lv_color_hex(WHITE_CON), 0); //previously GREY_CON according to new defines
+
+    /*
+     * Custom 8x16 monospace bitmap font.
+     * Each glyph is 8 pixels wide and 16 pixels tall.
+     */
+    lv_obj_set_style_text_font(
+        con_label, &lv_font_console_8x16, 0);
 
     con_len = 0;
     total_chars = 0;
@@ -98,27 +133,34 @@ int lv_console_start(u32 width, u32 height)
     cached_target = 0;
     anim_pending = 0;
     last_char_ms = 0;
+    last_pump_ms = 0;
+
+    cursor_block_reset();
+
     con_active = 1;
+
     return 1;
 }
 
 /*
- * Drop the oldest lines (up to and including the first newline past the
- * midpoint) so new text always has room and the window starts on a
- * clean line boundary.
+ * Drop the oldest lines, up to and including the first newline
+ * after the midpoint, so the window starts on a clean line boundary.
  */
 static void evict_old_lines(void)
 {
-    u32 i = CON_KEEP / 2;
+    u32 i = CON_KEEP / 8; //prev val: 4
 
     while (i < con_len && con_buf[i] != '\n')
         i++;
+
     if (i >= con_len)
         return;
-    i++;                                /* drop through the newline */
+
+    i++;
 
     for (u32 k = i; k < con_len; k++)
         con_buf[k - i] = con_buf[k];
+
     con_len -= i;
 }
 
@@ -130,16 +172,22 @@ void lv_console_putc(char c)
     if (con_len + 2 > CON_KEEP)
         evict_old_lines();
 
-    /* pathological no-newline overflow: force out one oldest byte */
+    /*
+     * If there is no newline to evict, remove one oldest byte
+     * to prevent the history buffer from overflowing.
+     */
     if (con_len + 2 > CON_KEEP && con_len > 0) {
         for (u32 k = 1; k < con_len; k++)
             con_buf[k - 1] = con_buf[k];
+
         con_len--;
     }
 
     con_buf[con_len++] = c;
+
     total_chars++;
     last_char_ms = tsc_ms();
+    cursor_block_activity();
 
     if ((u64)(last_char_ms - last_pump_ms) >= CON_PUMP_MS)
         lv_console_pump();
@@ -152,49 +200,77 @@ void lv_console_pump(void)
     s32 cur;
     int dirty;
 
-    if (!con_active || con_len == 0)
+    if (!con_active)
         return;
 
-    /* reentrancy guard: enter atomically wrt interrupts */
-    asm volatile ("pushfq; popq %0; cli" : "=r"(flags));
+    /*
+     * Enter atomically with respect to interrupts.
+     * Preserve the caller's interrupt-enable state.
+     */
+    asm volatile(
+        "pushfq; popq %0; cli"
+        : "=r"(flags)
+        :
+        : "memory"
+    );
+
     if (con_pumping) {
         if (flags & 0x200)
-            asm volatile ("sti");
+            asm volatile("sti" ::: "memory");
         return;
     }
+
     con_pumping = 1;
+
     if (flags & 0x200)
-        asm volatile ("sti");
+        asm volatile("sti" ::: "memory");
 
     dirty = (total_chars != rendered_total);
 
+    /* Re-render when the block cursor changes phase. */
+    if (cursor_block_tick())
+        dirty = 1;
+
     if (dirty || anim_pending) {
         if (dirty) {
-            /* new text: re-render the label and refresh the target */
+            /* Re-render the label with the latest history + cursor. */
             con_buf[con_len] = '\0';
+            cursor_block_render(con_buf, con_len, CON_KEEP + 1);
+
             lv_label_set_text(con_label, con_buf);
+            con_buf[con_len] = '\0';  /* set_text() copied: keep history clean */
             lv_obj_update_layout(con_label);
 
-            cached_target = lv_obj_get_height(con_label) + 16
-                            - (s32)LV_VER_RES;
+            cached_target =
+                (s32)lv_obj_get_height(con_label)
+                + 16
+                - (s32)LV_VER_RES;
+
             if (cached_target < 0)
                 cached_target = 0;
         }
 
         cur = (s32)lv_obj_get_scroll_y(lv_scr_act());
-        idle = ((u64)(tsc_ms() - last_char_ms) >= CON_IDLE_MS) ? 1 : 0;
+
+        idle = ((u64)(tsc_ms() - last_char_ms)
+                >= CON_IDLE_MS) ? 1 : 0;
 
         /*
-         * Animate while output streams; snap once idle so the tail of
-         * the log lands exactly on screen even if timers stop later.
+         * Animate while output streams.
+         * Snap to the bottom when output becomes idle.
          */
-        lv_obj_scroll_to_y(lv_scr_act(), cached_target,
-                           (idle || cur == cached_target) ? LV_ANIM_OFF
-                                                          : LV_ANIM_ON);
+        lv_obj_scroll_to_y(
+            lv_scr_act(),
+            cached_target,
+            (idle || cur == cached_target)
+                ? LV_ANIM_OFF
+                : LV_ANIM_ON
+        );
+
         anim_pending = (cur != cached_target);
 
         if (anim_pending)
-            pump_settle(120);
+            pump_settle(120*2);
         else
             lv_timer_handler();
 
@@ -202,28 +278,34 @@ void lv_console_pump(void)
         last_pump_ms = tsc_ms();
     }
 
-    asm volatile ("cli");
+    asm volatile("cli" ::: "memory");
+
     con_pumping = 0;
+
     if (flags & 0x200)
-        asm volatile ("sti");
+        asm volatile("sti" ::: "memory");
 }
 
 /*
- * Force the console fully to the bottom, synchronously.
- * Call when execution is about to stop for good (panic/halt): it
- * completes any pending glide so nothing stays cropped off-screen.
+ * Stop the console and remove its label.
  */
 void lv_console_stop(void)
 {
     if (!con_active)
         return;
+
     if (con_label) {
         lv_obj_del(con_label);
         con_label = NULL;
     }
+
     con_active = 0;
 }
 
+/*
+ * Force the console to the bottom synchronously.
+ * Call before a panic or halt when the log must be fully visible.
+ */
 void lv_console_settle(void)
 {
     u64 flags;
@@ -231,39 +313,56 @@ void lv_console_settle(void)
     if (!con_active || con_len == 0)
         return;
 
-    asm volatile ("pushfq; popq %0; cli" : "=r"(flags));
+    asm volatile(
+        "pushfq; popq %0; cli"
+        : "=r"(flags)
+        :
+        : "memory"
+    );
+
     if (con_pumping) {
         if (flags & 0x200)
-            asm volatile ("sti");
+            asm volatile("sti" ::: "memory");
         return;
     }
-    con_pumping = 1;
-    if (flags & 0x200)
-        asm volatile ("sti");
 
-    /* re-render in case bytes arrived after the last pump */
+    con_pumping = 1;
+
+    if (flags & 0x200)
+        asm volatile("sti" ::: "memory");
+
+    /* Re-render in case new bytes arrived after the last pump. */
     con_buf[con_len] = '\0';
+    cursor_block_render(con_buf, con_len, CON_KEEP + 1);
+
     lv_label_set_text(con_label, con_buf);
+    con_buf[con_len] = '\0';  /* set_text() copied: keep history clean */
     lv_obj_update_layout(con_label);
 
-    cached_target = lv_obj_get_height(con_label) + 16 - (s32)LV_VER_RES;
+    cached_target =
+        (s32)lv_obj_get_height(con_label)
+        + 16
+        - (s32)LV_VER_RES;
+
     if (cached_target < 0)
         cached_target = 0;
 
-    lv_obj_scroll_to_y(lv_scr_act(), cached_target, LV_ANIM_OFF);
-    pump_settle(200);
+    lv_obj_scroll_to_y(
+        lv_scr_act(),
+        cached_target,
+        LV_ANIM_OFF
+    );
+
+    pump_settle(600); //200
 
     rendered_total = total_chars;
     anim_pending = 0;
+    last_pump_ms = tsc_ms();
 
-    asm volatile ("cli");
+    asm volatile("cli" ::: "memory");
+
     con_pumping = 0;
-    if (flags & 0x200)
-        asm volatile ("sti");
-}
 
-/*future task when added local networking
-    start console at port 0
-    so the kernel init can get the port
-    via connect_port(MO,"0");
-*/
+    if (flags & 0x200)
+        asm volatile("sti" ::: "memory");
+}

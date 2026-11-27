@@ -20,7 +20,7 @@ static int test_fail = 0;
 #define ASSERT(cond) do { \
     test_count++; \
     if (cond) { test_pass++; klog("bsd.ext3.test", "  PASS: %s", #cond); } \
-    else { test_fail++; klog_lvl(KLOG_ERR, "bsd.ext3.test", "  FAIL: %s", #cond); } \
+    else { test_fail++; klog_lvl(  "bsd.ext3.test", "  FAIL: %s", #cond); } \
 } while(0)
 
 TEST(inode_struct_layout)

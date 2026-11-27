@@ -120,17 +120,38 @@ static int check_ohci_ports(struct ohci_controller *cntl)
     struct ohci_regs *regs = cntl->regs;
 
     u32 rha = ohci_read32(regs, OHCI_HC_RH_DESC_A);
-    rha &= ~(RH_A_PSM | RH_A_OCPM);
-    ohci_write32(regs, OHCI_HC_RH_STATUS, RH_HS_LPSC);
-    ohci_write32(regs, OHCI_HC_RH_DESC_B, RH_B_PPCM);
-    usb_msleep((rha >> 24) * 2);
+    u32 rhb = ohci_read32(regs, OHCI_HC_RH_DESC_B);
+    u32 ports = rha & RH_A_NDP;
+    u32 power_delay = ((rha & RH_A_POTPGT) >> 24) * 2;
+
+    klog("OHCI", "root hub ports=%d power=%s descA=%08x descB=%08x",
+         ports, (rha & RH_A_NPS) ? "always-on" :
+         ((rha & RH_A_PSM) ? "per-port" : "ganged"), rha, rhb);
+
+    if (!(rha & RH_A_NPS)) {
+        if (rha & RH_A_PSM) {
+            for (u32 p = 0; p < ports; p++) {
+                if (rhb & (1u << (16 + p)))
+                    ohci_write32(regs, OHCI_HC_RH_PORT_STATUS + p * 4,
+                                 RH_PS_PPS);
+            }
+        } else {
+            ohci_write32(regs, OHCI_HC_RH_STATUS, RH_HS_LPS);
+        }
+        usb_msleep(power_delay ? power_delay : 2);
+    }
 
     struct usbhub_s hub;
     klibc.memset(&hub, 0, sizeof(hub));
     hub.cntl = &cntl->usb;
-    hub.portcount = rha & RH_A_NDP;
+    hub.portcount = ports;
     cntl->ports = hub.portcount;
     hub.op = &ohci_HubOp;
+
+    for (u32 p = 0; p < ports; p++)
+        klog("OHCI", "port %d status=%08x", p + 1,
+             ohci_read32(regs, OHCI_HC_RH_PORT_STATUS + p * 4));
+
     usb_enumerate(&hub);
     return hub.devcount;
 }
@@ -398,13 +419,39 @@ int ohci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
                     void *data, int datasize)
 {
     struct ohci_pipe *pipe = container_of(p, struct ohci_pipe, pipe);
+    struct usb_dma_map cmd_map = {0}, data_map = {0};
+    int cmd_mapped = 0, data_mapped = 0;
+
+    if (datasize < 0 || (datasize && !data))
+        return -1;
+    if (cmd) {
+        if (!usb_dma_map_single((void *)cmd, USB_CONTROL_SETUP_SIZE,
+                                USB_DMA_TO_DEVICE, &cmd_map))
+            return -1;
+        cmd_mapped = 1;
+    }
+    if (datasize) {
+        if (!usb_dma_map_single(data, (u32)datasize,
+                                dir ? USB_DMA_FROM_DEVICE : USB_DMA_TO_DEVICE,
+                                &data_map)) {
+            if (cmd_mapped)
+                usb_dma_unmap_single(&cmd_map);
+            return -1;
+        }
+        data_mapped = 1;
+    }
 
     // TDs must live in DMA-able memory below 4 GiB (OHCI is a 32-bit
     // controller), so take them from the DMA pool rather than the stack.
     struct ohci_td *tds = usb_dma_alloc_aligned(sizeof(*tds) * STACKOTDS,
                                                 OHCI_TD_ALIGN);
-    if (!tds)
+    if (!tds) {
+        if (data_mapped)
+            usb_dma_unmap_single(&data_map);
+        if (cmd_mapped)
+            usb_dma_unmap_single(&cmd_map);
         return -1;
+    }
     struct ohci_td *td = tds;
     klibc.memset(tds, 0, sizeof(*tds) * STACKOTDS);
 
@@ -413,18 +460,19 @@ int ohci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
     if (cmd) {
         // Send setup pid on control transfers.
         td->hwINFO = TD_DP_SETUP | TD_T_DATA0 | TD_CC;
-        td->hwCBP = (u32)usb_dma_to_bus((void *)cmd);
+        td->hwCBP = (u32)cmd_map.dma;
         td->hwNextTD = (u32)usb_dma_to_bus(&td[1]);
-        td->hwBE = (u32)usb_dma_to_bus((void *)cmd) + USB_CONTROL_SETUP_SIZE - 1;
+        td->hwBE = (u32)cmd_map.dma + USB_CONTROL_SETUP_SIZE - 1;
         td++;
         toggle = TD_T_DATA1;
         statuscmd = OHCI_CLF;
     }
-    dma_addr_t dest = usb_dma_to_bus(data), dataend = dest + datasize;
+    dma_addr_t dest = data_mapped ? data_map.dma : 0;
+    dma_addr_t dataend = dest + (u32)datasize;
     while (dest < dataend) {
         // Send data pids.
         if (td >= &tds[STACKOTDS])
-            return -1;
+            goto before_submit_fail;
         int maxtransfer = 2 * USB_PAGE_SIZE - (dest & (USB_PAGE_SIZE - 1));
         int transfer = dataend - dest;
         if (transfer > maxtransfer)
@@ -439,7 +487,7 @@ int ohci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
     if (cmd) {
         // Send status pid on control transfers.
         if (td >= &tds[STACKOTDS])
-            return -1;
+            goto before_submit_fail;
         td->hwINFO = (dir ? TD_DP_OUT : TD_DP_IN) | TD_T_DATA1 | TD_CC;
         td->hwCBP = 0;
         td->hwNextTD = (u32)usb_dma_to_bus(&td[1]);
@@ -448,10 +496,6 @@ int ohci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
     }
 
     usb_dma_flush(tds, sizeof(*tds) * STACKOTDS);
-    if (cmd)
-        usb_dma_flush((void *)cmd, USB_CONTROL_SETUP_SIZE);
-    if (!dir && datasize)
-        usb_dma_flush(data, datasize);
     usb_dma_wmb();
 
     // Transfer data.
@@ -468,9 +512,20 @@ int ohci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
     usb_dma_flush(&pipe->ed, sizeof(pipe->ed));
     if (ret)
         ohci_waittick(pipe->regs);
-    if (dir && datasize)
-        usb_dma_invalidate(data, datasize);
+    if (ret == 0) {
+        if (data_mapped)
+            usb_dma_unmap_single(&data_map);
+        if (cmd_mapped)
+            usb_dma_unmap_single(&cmd_map);
+    }
     return ret;
+
+before_submit_fail:
+    if (data_mapped)
+        usb_dma_unmap_single(&data_map);
+    if (cmd_mapped)
+        usb_dma_unmap_single(&cmd_map);
+    return -1;
 }
 
 int ohci_poll_intr(struct usb_pipe *p, void *data)

@@ -7,6 +7,7 @@
 #include "paging.h"
 #include "elf.h"
 #include "klibc.h"
+#include <xkern/libkern/libkern/klibc.h>
 
 static struct task g_tasks[PROC_MAX_TASKS];
 static u8 g_task_stacks[PROC_MAX_TASKS][TASK_STACK_SIZE]
@@ -72,8 +73,7 @@ struct task *task_alloc(const char *name, void *arg)
     fs_task_init(t);
 
     g_task_count++;
-    //currently hiddden
-    //klog("proc", "task %u '%s' created", t->pid, t->name);
+    klog("proc", "task %u '%s' created", t->pid, t->name);
     return t;
 }
 
@@ -119,7 +119,13 @@ void task_set_entry(struct task *t, void (*entry)(void), u64 argc, u64 argv)
     *--s = 0;                       /* r14 */
     *--s = 0;                       /* r15 */
 
-    *--s = (u64)irq0_resume;        /* resume trampoline return address */
+    *--s = (u64)sched_task_start;   /* first-task interrupt-return trampoline */
+    *--s = 0;                       /* rbx saved by sched_switch */
+    *--s = 0;                       /* rbp saved by sched_switch */
+    *--s = 0;                       /* r12 saved by sched_switch */
+    *--s = 0;                       /* r13 saved by sched_switch */
+    *--s = 0;                       /* r14 saved by sched_switch */
+    *--s = 0;                       /* r15 saved by sched_switch */
     t->sp = (u64)s;
     t->state = TASK_RUNNING;
 }
@@ -140,7 +146,7 @@ void task_exit(u32 status)
     g_cur_task->state = TASK_ZOMBIE;
     (void)status;
     //currently hidden
-    //klog("proc", "task %u '%s' exited", g_cur_task->pid, g_cur_task->name);
+    klog("proc", "task %u <%s> exited", g_cur_task->pid, g_cur_task->name);
 
     if (g_cur_task->vfork_parent) {
         p = task_find(g_cur_task->vfork_parent);
@@ -148,7 +154,7 @@ void task_exit(u32 status)
             p->state = TASK_RUNNING;
     }
     for (;;)
-        asm volatile ("hlt");
+        asm volatile ("sti;hlt");
 }
 
 u32 task_vfork(void)
@@ -219,6 +225,36 @@ u32 task_vfork(void)
     p->state = TASK_WAITING;
 
     return t->pid;
+}
+
+int spawn_task(const char *path, const char *argline)
+{
+    struct ramfs_file *f;
+    struct task *t;
+    u64 entry;
+    u64 argc, argv;
+
+    if (!path)
+        return -1;
+    f = ramfs_lookup(ramfs_get(), path);
+    if (!f || !elf_valid(f->data, f->size))
+        return -1;
+
+    t = task_alloc(path, 0);
+    if (!t)
+        return -1;
+    if (elf_load_pd(t->cr3, f->data, f->size, &entry, 0, 0) != 0) {
+        t->state = TASK_ZOMBIE;
+        return -1;
+    }
+
+    argv = task_build_argv(t, argline, &argc);
+    if (!argv) {
+        t->state = TASK_ZOMBIE;
+        return -1;
+    }
+    task_set_entry(t, (void (*)(void))entry, argc, argv);
+    return 0;
 }
 
 int task_exec(const char *path, const char *argline)
@@ -307,11 +343,11 @@ int procfs_read(const char *path, char *buf, u32 bufsize)
         struct task *t = task_find(1);
         if (!t)
             return -1;
-      //  snprintf(buf, bufsize,
-     //            "pid: %u\nname: %s\nstate: %s\nticks: %u\n",
-     //            t->pid, t->name,
-     //            t->state == TASK_RUNNING ? "RUNNING" : "ZOMBIE",
-     //            t->ticks);
+        snprintf(buf, bufsize,
+                 "pid: %u\nname: %s\nstate: %s\nticks: %u\n",
+                 t->pid, t->name,
+                 t->state == TASK_RUNNING ? "RUNNING" : "ZOMBIE",
+                 t->ticks);
         return (int)klibc.strlen(buf);
     }
 

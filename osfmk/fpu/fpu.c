@@ -20,10 +20,10 @@ static __attribute__((aligned(16))) u8 fpu_state[512];
 
 void kernel_fpu_init(void)
 {
-    klog_lvl(KLOG_INFO,"def_mod","loading %s ver <%s>",id.name,id.ver);
+    klog_lvl("def_mod","loading %s ver <%s>",id.name,id.ver);
     //all those sse checkers are gone kernel cant be ran without it
     fpu_init();
-    klog_lvl(KLOG_NOTICE, "fpu","fpu x87 enabled");
+    klog_lvl("fpu","fpu x87 enabled");
 
 
 }

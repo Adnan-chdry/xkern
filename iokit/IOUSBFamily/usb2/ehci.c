@@ -40,6 +40,8 @@
 #define EHCI_USBCMD_ASYNC     (1 << 5)
 
 #define EHCI_USBSTS_HCH     (1 << 12)
+#define EHCI_USBSTS_PSS     (1 << 14)
+#define EHCI_USBSTS_ASS     (1 << 15)
 
 /* PORTSC bits */
 #define EHCI_PS_CCS       (1 << 0)
@@ -164,19 +166,16 @@ static void owr(struct ehci_ctl *c, u16 op_off, u32 val)
 
 /* next == 0 terminates the chain */
 static void qtd_fill(struct ehci_qtd *td, u32 next, int pid,
-                      void *data, int len)
+                      dma_addr_t data_dma, int len)
 {
     td->next = next ? next : EHCI_QTD_T;
     td->anext = EHCI_QTD_T;
     td->token = EHCI_QTD_ACTIVE | ((u32)pid << 8) | (3 << 10)
                 | EHCI_QTD_BYTES(len);
-    if (data && len) {
-        /* The controller DMAs to the bus address, not the CPU virtual
-         * address - translate through the DMA layer. */
-        dma_addr_t p = usb_dma_to_bus(data);
-        td->bufs[0] = (u32)p;
+    if (data_dma && len) {
+        td->bufs[0] = (u32)data_dma;
         for (int i = 1; i < 5; i++)
-            td->bufs[i] = (u32)((p + i * 0x1000) & ~0xFFFUL);
+            td->bufs[i] = (u32)((data_dma + i * 0x1000) & ~0xFFFUL);
     } else {
         for (int i = 0; i < 5; i++)
             td->bufs[i] = 0;
@@ -246,31 +245,53 @@ static int ehci_submit(struct ehci_pipe *p, struct ehci_qtd *tds,
 static int ehci_control(struct ehci_pipe *p, int dir_in,
                         const void *cmd, void *data, int datalen)
 {
-    struct ehci_qtd *tds = usb_dma_alloc_aligned(sizeof(*tds) * 3, 32);
-    if (!tds)
+    struct usb_dma_map cmd_map = {0}, data_map = {0};
+    int cmd_mapped = 0, data_mapped = 0;
+
+    if (!cmd || datalen < 0 || (datalen && !data))
         return -1;
+    if (!usb_dma_map_single((void *)cmd, USB_CONTROL_SETUP_SIZE,
+                            USB_DMA_TO_DEVICE, &cmd_map))
+        return -1;
+    cmd_mapped = 1;
+    if (datalen) {
+        if (!usb_dma_map_single(data, (u32)datalen,
+                                dir_in ? USB_DMA_FROM_DEVICE
+                                       : USB_DMA_TO_DEVICE, &data_map)) {
+            usb_dma_unmap_single(&cmd_map);
+            return -1;
+        }
+        data_mapped = 1;
+    }
+
+    struct ehci_qtd *tds = usb_dma_alloc_aligned(sizeof(*tds) * 3, 32);
+    if (!tds) {
+        if (data_mapped)
+            usb_dma_unmap_single(&data_map);
+        usb_dma_unmap_single(&cmd_map);
+        return -1;
+    }
 
     /* setup stage - always 8 bytes from the ctrlrequest */
-    qtd_fill(&tds[0], (u32)&tds[1], EHCI_PID_SETUP,
-             (void *)cmd, 8);
+    qtd_fill(&tds[0], (u32)usb_dma_to_bus(&tds[1]), EHCI_PID_SETUP,
+             cmd_map.dma, USB_CONTROL_SETUP_SIZE);
     if (datalen > 0) {
-        qtd_fill(&tds[1], (u32)&tds[2],
-                 dir_in ? EHCI_PID_IN : EHCI_PID_OUT, data, datalen);
+        qtd_fill(&tds[1], (u32)usb_dma_to_bus(&tds[2]),
+                 dir_in ? EHCI_PID_IN : EHCI_PID_OUT,
+                 data_map.dma, datalen);
     } else {
-        qtd_fill(&tds[1], (u32)&tds[2],
-                 dir_in ? EHCI_PID_IN : EHCI_PID_OUT, NULL, 0);
+        qtd_fill(&tds[1], (u32)usb_dma_to_bus(&tds[2]),
+                 dir_in ? EHCI_PID_IN : EHCI_PID_OUT, 0, 0);
     }
     /* status stage - opposite direction, zero length */
-    qtd_fill(&tds[2], 0, dir_in ? EHCI_PID_OUT : EHCI_PID_IN, NULL, 0);
-
-    // Flush command and data buffers for DMA before the transfer.
-    usb_dma_flush(cmd, USB_CONTROL_SETUP_SIZE);
-    if (!dir_in && datalen > 0)
-        usb_dma_flush(data, datalen);
+    qtd_fill(&tds[2], 0, dir_in ? EHCI_PID_OUT : EHCI_PID_IN, 0, 0);
 
     int ret = ehci_submit(p, &tds[0], &tds[2], 1000);
-    if (ret >= 0 && dir_in && data && datalen > 0)
-        usb_dma_invalidate(data, datalen);
+    if (ret >= 0) {
+        if (data_mapped)
+            usb_dma_unmap_single(&data_map);
+        usb_dma_unmap_single(&cmd_map);
+    }
     usb_free(tds);
     return ret < 0 ? ret : 0;
 }
@@ -628,15 +649,24 @@ static int start_ehci(struct ehci_ctl *c)
     for (int i = 0; i < EHCI_FRAMES; i++)
         flist[i] = (u32)usb_dma_to_bus(phead) | EHCI_QH_TYPE;
 
-    owr(c, EHCI_PERIODICLIST, (u32)usb_dma_to_bus(flist));
+    usb_dma_flush(flist, EHCI_FRAMES * sizeof(*flist));
+    usb_dma_flush(ahead, sizeof(*ahead));
+    usb_dma_flush(phead, sizeof(*phead));
     usb_dma_wmb();
-    owr(c, EHCI_ASYNCLIST,
-        (u32)usb_dma_to_bus(ahead) | EHCI_QH_TYPE);
+    owr(c, EHCI_PERIODICLIST, (u32)usb_dma_to_bus(flist));
+    owr(c, EHCI_ASYNCLIST, (u32)usb_dma_to_bus(ahead));
+    owr(c, EHCI_CTRLDSSEG, 0);
 
     owr(c, EHCI_CONFIGFLAG, 1);  /* route ports away from companions */
     usb_msleep(1);
     owr(c, EHCI_USBCMD,
         EHCI_USBCMD_RUN | EHCI_USBCMD_PERIODIC | EHCI_USBCMD_ASYNC);
+    if (wait_set(ehci_op(c, EHCI_USBSTS),
+                 EHCI_USBSTS_PSS | EHCI_USBSTS_ASS, 500)) {
+        klog("EHCI", "schedule start timeout: USBSTS=%08x USBCMD=%08x",
+             ord(c, EHCI_USBSTS), ord(c, EHCI_USBCMD));
+        return -1;
+    }
     usb_msleep(50);
     klog("EHCI", "post-enable: USBSTS=%08x USBCMD=%08x FRINDEX=%08x",
          ord(c, EHCI_USBSTS), ord(c, EHCI_USBCMD),

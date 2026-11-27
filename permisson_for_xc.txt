@@ -1,0 +1,13 @@
+checking permisson tables based on return addresses are very succesfull now:
+;example in a app
+	void APP(){
+		console_ret(999);
+	}
+;in sysrc main
+	void sysrc_takeover(){
+		if (console_ret()==TABLE_PERM){
+			ask_perm(); //focuses on return number
+		} else {
+			console_log("unknown permisson"); //sysrc: unknown permisson
+		}
+	}

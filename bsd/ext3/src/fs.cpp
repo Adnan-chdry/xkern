@@ -36,7 +36,7 @@ FileSystem::FileSystem()
 int FileSystem::mount(Disk *disk, const char *dev_name)
 {
     if (m_mounted) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "fs: already mounted");
+        klog_lvl(  "bsd.ext3", "fs: already mounted");
         return -1;
     }
 
@@ -46,7 +46,7 @@ int FileSystem::mount(Disk *disk, const char *dev_name)
     m_disk = disk;
 
     if (m_sb.read(*m_disk) != 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "fs: failed to read superblock");
+        klog_lvl(  "bsd.ext3", "fs: failed to read superblock");
         m_disk->close();
         m_disk = nullptr;
         return -1;
@@ -55,7 +55,7 @@ int FileSystem::mount(Disk *disk, const char *dev_name)
     m_sb.dump();
 
     if (m_bgt.read(*m_disk, m_sb) != 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "fs: failed to read block group descriptors");
+        klog_lvl( "bsd.ext3", "fs: failed to read block group descriptors");
         m_disk->close();
         m_disk = nullptr;
         return -1;
@@ -171,13 +171,13 @@ int FileSystem::open(const char *path, u32 flags)
 
     u32 ino = 0;
     if (resolve_path(path, &ino) != 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "fs: path not found: %s", path);
+        klog_lvl( "bsd.ext3", "fs: path not found: %s", path);
         return -1;
     }
 
     int fd = alloc_fd();
     if (fd < 0) {
-        klog_lvl(KLOG_ERR, "bsd.ext3", "fs: too many open files");
+        klog_lvl( "bsd.ext3", "fs: too many open files");
         return -1;
     }
 

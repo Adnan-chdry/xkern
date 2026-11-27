@@ -52,8 +52,8 @@ u32 syscall_dispatch(u32 num, u64 a1, u64 a2, u64 a3)
             return (u32)-1;
         klibc.strcpy(u->sysname, "XKERN");
         klibc.strcpy(u->nodename, "xkern");
-        klibc.strcpy(u->release, "0.1");
-        klibc.strcpy(u->version, "XKERN 0.1");
+        klibc.strcpy(u->release, "0.12");
+        klibc.strcpy(u->version, "XKERN 0.12");
         klibc.strcpy(u->machine, "x86_64");
         return 0;
     }

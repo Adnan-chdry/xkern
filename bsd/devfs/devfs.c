@@ -23,13 +23,13 @@ static const char *devclass_name(enum devfs_dev_class dc)
 {
     switch (dc) {
     case DEVFS_CLASS_CPU:        return "cpu";
-    case DEVFS_CLASS_STORAGE:    return "storage";
+    case DEVFS_CLASS_STORAGE:    return "disk";
     case DEVFS_CLASS_USB:        return "usb";
     case DEVFS_CLASS_HID_KBD:    return "kbd";
     case DEVFS_CLASS_HID_MOUSE:  return "mouse";
-    case DEVFS_CLASS_GRAPHICS:   return "graphics";
+    case DEVFS_CLASS_GRAPHICS:   return "gpu";
     case DEVFS_CLASS_AUDIO:      return "audio";
-    case DEVFS_CLASS_NETWORK:    return "network";
+    case DEVFS_CLASS_NETWORK:    return "wnet";
     case DEVFS_CLASS_SERIAL:     return "serial";
     case DEVFS_CLASS_PCI:        return "pci";
     case DEVFS_CLASS_FRAMEBUFFER:return "fb";
@@ -149,7 +149,7 @@ int devfs_init(void)
     g_nodes[0] = root;
     g_node_count = 1;
 
-    klog("bsd.devfs", "devfs_init() root=/dev, %u node slots", DEVFS_MAX_NODES);
+    klog("devfs", "devfs_init() root=/dev, %u node slots", DEVFS_MAX_NODES);
     return 0;
 }
 
@@ -163,7 +163,7 @@ int devfs_node_add(struct devfs_node *node)
     u32 slot;
 
     if (g_node_count >= DEVFS_MAX_NODES) {
-        klog_lvl(KLOG_ERR, "bsd.devfs", "node table full");
+        klog_lvl( "bsd.devfs", "node table full");
         return -1;
     }
 
@@ -236,7 +236,7 @@ int devfs_node_add(struct devfs_node *node)
 
             parent = find_child(parent_idx, component);
             if (!parent || parent->type != DEVFS_NODE_DIR) {
-                klog_lvl(KLOG_ERR, "bsd.devfs", "parent not found for %s", norm);
+                klog_lvl( "devfs", "parent not found for %s", norm);
                 return -1;
             }
             parent_idx = (u32)(parent - g_nodes);
@@ -249,7 +249,7 @@ int devfs_node_add(struct devfs_node *node)
 
     /* check for duplicates */
     if (find_child(parent_idx, leaf)) {
-        klog_lvl(KLOG_WARNING, "bsd.devfs", "duplicate node: %s", norm);
+        klog_lvl(  "devfs", "duplicate node: %s", norm);
         return -1;
     }
 
@@ -275,7 +275,7 @@ int devfs_node_add(struct devfs_node *node)
     if (parent->child_count < DEVFS_MAX_CHILDREN) {
         parent->children[parent->child_count++] = slot;
     } else {
-        klog_lvl(KLOG_ERR, "bsd.devfs", "parent %s child table full", parent->name);
+        klog_lvl( "bsd.devfs", "parent %s child table full", parent->name);
         g_node_count--;
         return -1;
     }
@@ -296,13 +296,13 @@ int devfs_node_remove(const char *path)
 
     node = devfs_node_find(norm);
     if (!node) {
-        klog_lvl(KLOG_ERR, "bsd.devfs", "remove: %s not found", norm);
+        klog_lvl( "devfs", "remove: %s not found", norm);
         return -1;
     }
 
     idx = (u32)(node - g_nodes);
     if (idx == 0) {
-        klog_lvl(KLOG_ERR, "bsd.devfs", "cannot remove root");
+        klog_lvl( "devfs", "cannot remove root");
         return -1;
     }
 
@@ -317,7 +317,7 @@ int devfs_node_remove(const char *path)
         }
     }
 
-    klog("bsd.devfs", "remove %s", norm);
+    klog("devfs", "remove %s", norm);
     return 0;
 }
 

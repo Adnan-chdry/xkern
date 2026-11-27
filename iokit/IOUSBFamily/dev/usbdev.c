@@ -63,6 +63,12 @@ int usbdev_attach(struct usbdevice_s *usbdev)
 {
     int type = usbdev_classify(usbdev->iface);
 
+    if (type != USBDEV_HUB && type != USBDEV_KEYBOARD) {
+        klog("USBDevice", "ignoring %s on iface %d",
+             type_name(type), usbdev->iface->bInterfaceNumber);
+        return USBDEV_ATTACH_IGNORED;
+    }
+
     switch (type) {
     case USBDEV_HUB:
         if (usb_hub_setup(usbdev))

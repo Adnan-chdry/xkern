@@ -4,9 +4,12 @@
     same author.just some new changes and modern design decisions.
                                                       ~ openArc-1
  **/
-
+#include "../etc/ascii_art.h"
+#include <kernel.config>
+#include "hw_class.h"
 #include "progbar.h"
 #include "uni.h" /*includes all the header files */
+#include "litter.h"
 #include "klibc.h"
 #include "game.h"
 #include "pizza.h"
@@ -21,6 +24,7 @@
 #include <hw-report.h>
 #include "crypto/crypto_hash.h"
 #include "crypto/crypto_cipher.h"
+#include "../userDEMO.h"
 
 extern sh_main();
 extern void smp_init(void);
@@ -73,10 +77,10 @@ void kernel_main(u64 mbi_phys)
     gdt_details();
 
     //start of fb mbi
-    klibc.printf("Multiboot2 info: 0x%lx\n",
+    klibc.printf("boot info: 0x%lx\n",
            (unsigned long)mbi_phys);
 
-    klibc.printf("Multiboot flags: 0x%08x\n",
+    klibc.printf("boot flags: 0x%08x\n",
            info->flags);
 
         if (info->flags & MULTIBOOT_FRAMEBUFFER) {
@@ -86,7 +90,7 @@ void kernel_main(u64 mbi_phys)
     }
 
     cpu_init();
-    klibc.printf("::Target kernel_framebuff_init()\n");
+    klibc.printf("Target kernel_framebuff_init()\n");
     kernel_framebuff_init(&saved_mbi);
     restore_console0();
     acpi_init();
@@ -96,7 +100,7 @@ void kernel_main(u64 mbi_phys)
     smp_init();
     syscall_init();
     pit_register_irq();
-    //atkbd_register_irq();
+    atkbd_register_irq();
     kernel_fpu_init(); //fpu.c
     klog("Kernel","proc_done");
     klog("crypto","cryptography proc has started");
@@ -131,73 +135,84 @@ void kernel_main(u64 mbi_phys)
             klibc.printf("[crypto] AES-256-CBC round-trip FAILED\n");
     }
 
-
+    user(litter_boot_user());
     __init();
     klog("kernel","kernel_main() done");
 
 }
 
-void __init(){
-    __sub_boot_domain();
+__init(){
     //demo();
     pit_init(1000);
+    #if PS2_HW==1
     atkbd_init();
+    #endif
     true_smbios_init();
     pci_scan();
-    usb_setup(); //requires pci_scan();
-    io_storage_init();
     pci_list();
+    #if USB_HW==1
+    if (litter_usb_enabled())
+        usb_setup(); //requires pci_scan();
+    else
+        klog("kernel.usb", "boot-args: -nousb, USB bring-up skipped");
+    #endif //for usb devices in kernel
+    #if USB_DEBUG==1
+    if (lv_console_active()) //for the screen push
+        lv_console_settle();
+    #endif
+    #if USB_DEBUG==0
+    io_storage_init();
 
     /* scan hardware and populate /dev nodes */
     hw_report_scan();
+    #if PS2_HW==1
+    atmouse_init();
+    atmouse_register_irq();
+    #endif
 
-    //  re-enable it when not testing in a real machine
-   // atmouse_init();
-  //  atmouse_register_irq();
-
-
+    HW_INF();
 
     //developer service registry: start everything registered so far
-    io_service_init();
+    //io_service_init();
     //network stack included
-    io_service_register(&ionet_service);
-    io_service_start_all();
+    //io_service_register(&ionet_service);
+    //io_service_start_all();
 
-    //xk install demo
-    klog("kernel.RootKit.GPUkit.xrecovery","xrecovery_run() on work");
-    klog("kernel.RootKit.GPUkit.xrecovery","xrecovery_run(fail) on intention 126-127{main.c}");
-
-       /* switch from console0 (plymouth splash) to console1 (kernel text) */
+#if VGA_CONSOLE==0
+  if (lv_console_active()) //for the screen push
+      lv_console_settle();
+#endif
+/* switch from console0 (plymouth splash) to console1 (kernel text) */
 #if !BOOT_DISABLE_CONSOLE_SWITCH
     switch_console();
 #endif
-  __klog("kernel","all proc done\n");
-  if (lv_console_active()) //for the screen push
-      lv_console_settle();
-   // initram_getty_init(&g_initram_fs);
-    panic("unexepected reason");
+    print_logo();
+#if VGA_CONSOLE==1
+    vga_clear();
+#endif
+    #if KERNEL_PANIC_TEST==1
+    panic("kernel panic testing not fatal");
+    #endif
+    #include "../etc/sysrc/osperm.table"
+    if (takeover()==CON_GRANT){
+    initram_getty_init(&g_initram_fs);
+    } else{
+        klog("sysrc","got permisson number %d",takeover());
+    }
+    #endif //usb debugs
 }
 
-void true_smbios_init(){
+true_smbios_init(){
     struct smbios_info smbios;
     if(smbios_init(&smbios)){
-        klog("kernel.smBIOS","model found at %u.%u\n",smbios.major,smbios.minor);
+        klog("qsmBIOS","model found at %u.%u\n",smbios.major,smbios.minor);
         smbios_print(&smbios);
     }
     else {
-        klog("kernel.smBIOS","appopriate address wasnt found");
+        klog("smBIOS","appopriate address wasnt found");
     }
 }
 
-void prog_demo(){
-    progbar_init("loading",100);
-    for (unsigned int i = 0; i <= 100; i++) {
-           /* Do actual work here... */
-
-           progbar_update(i);
-       }
-    progbar_finish();
-}
 
 /*
   framebuffer design
@@ -289,11 +304,12 @@ void kernel_framebuff_init(struct multiboot_info *mbi)
 
     /* LVGL console: owns all printf/klog output from here on.
      * Falls back to the bitmap-font console if LVGL cannot start. */
+
     if (lv_console_start(mbi->framebuffer_width, mbi->framebuffer_height)) {
         klog("kernel.LVGL", "LVGL console active %ux%u",
              mbi->framebuffer_width, mbi->framebuffer_height);
-        klibc.printf("%s\n", version);  /* re-print banner into the GUI console */
-    } else {
+        klibc.printf("%s\n", version);
+   } else {
         klog("kernel.LVGL", "LVGL console unavailable, font console in use");
     }
 }

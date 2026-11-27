@@ -1,9 +1,10 @@
+
 #ifndef TYPES_H
 #define TYPES_H
 
 //idk whats this
-typedef void vo;
-typedef int i0;
+typedef void VD_X;
+typedef int INT_X;
 
 //fixed-width kernel types
 

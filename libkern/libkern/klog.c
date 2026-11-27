@@ -8,6 +8,7 @@
 #include "klibc.h"
 #include "tsc.h"
 #include "version.h"
+#include <lvgl.h>
 
 static const char *const klog_prio[] = {
     "Emergency", "Alert", "Critical", "Error",
@@ -16,34 +17,33 @@ static const char *const klog_prio[] = {
 
 #define KLOG_NOTICE 5
 
-static void klog_emit(int prio, const char *driver, const char *buf)
+static void klog_emit(const char *driver, const char *buf)
 {
     u32 ms = tsc_ms();
-    const char *level = (prio >= 0 && prio <= 7) ? klog_prio[prio] : klog_prio[KLOG_NOTICE];
+    //const char *level = (prio >= 0 && prio <= 7) ? klog_prio[prio] : klog_prio[KLOG_NOTICE];
 
-    char line[352];
+    char line[512];
     klibc.snprintf(line, sizeof(line),
-                   "%02u:%02u:%02u.%03u xkern kernel<0> <%s>: com.xkern.%s: %s\n",
-                   ms / 3600000u, (ms / 60000u) % 60u, (ms / 1000u) % 60u,
-                   ms % 1000u,
-                   level, driver, buf);
+                   "%s: %s\n",
+                driver, buf);
 
     /* sink (fb or vga) selected by printf */
     klibc.printf("%s", line);
+    klibc.free(line);
 }
 
-void klog_vlvl(int prio, const char *driver, const char *fmt, va_list ap)
+void klog_vlvl(const char *driver, const char *fmt, va_list ap)
 {
     char buf[256];
     klibc.vsnprintf(buf, sizeof(buf), fmt, ap);
-    klog_emit(prio, driver, buf);
+    klog_emit(driver, buf);
 }
 
-void klog_lvl(int prio, const char *driver, const char *fmt, ...)
+void klog_lvl(const char *driver, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    klog_vlvl(prio, driver, fmt, ap);
+    klog_vlvl(driver, fmt, ap);
     va_end(ap);
 }
 
@@ -52,7 +52,7 @@ void klog(const char *driver, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    klog_vlvl(KLOG_NOTICE, driver, fmt, ap);
+    klog_vlvl(driver, fmt, ap);
     va_end(ap);
 }
 

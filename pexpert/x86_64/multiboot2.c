@@ -7,8 +7,8 @@
 #include "multiboot.h"
 #include "klog.h"
 
-#define MAX_MMAP_ENTRIES 64
-#define MAX_MODS         8
+#define MAX_MMAP_ENTRIES 128
+#define MAX_MODS         16
 
 static struct boot_mem_map_entry g_mmap[MAX_MMAP_ENTRIES];
 static struct multiboot_module   g_mods[MAX_MODS];
@@ -37,6 +37,34 @@ static int fb_masks_ok(u8 rp, u8 rs, u8 gp, u8 gs, u8 bp, u8 bs, u8 bpp)
 u64 multiboot2_phys(void)
 {
     return g_mb2_phys;
+}
+
+const char *multiboot2_cmdline(u64 mbi_phys)
+{
+    u8 *p = (u8 *)(uintptr_t)mbi_phys;
+    u32 total_size;
+
+    if (!p)
+        return "";
+
+    total_size = *(u32 *)p;
+
+    for (u32 off = 8; off + sizeof(struct mb2_tag) <= total_size; ) {
+        struct mb2_tag *tag = (struct mb2_tag *)(p + off);
+
+        if (tag->size < sizeof(struct mb2_tag))
+            break;
+
+        if (tag->type == MB2_TAG_END)
+            break;
+
+        if (tag->type == MB2_TAG_CMDLINE)
+            return ((struct mb2_tag_cmdline *)tag)->string;
+
+        off += (tag->size + 7u) & ~7u;      /* tags are 8-byte aligned */
+    }
+
+    return "";
 }
 
 void multiboot2_parse(u64 mbi_phys, struct multiboot_info *out)

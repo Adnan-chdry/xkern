@@ -37,6 +37,7 @@
 
 #include <stddef.h>
 #include "types.h"
+#include "dma.h"
 
 /*
  * Bus/physical address the device sees.  Always 64-bit: even though this
@@ -81,6 +82,7 @@ struct usb_dma_map {
     /* bounce bookkeeping - only used when USB_DMA_BOUNCE is on */
     dma_addr_t bounce_dma;
     void      *bounce_va;
+    struct dma_buffer bounce_buffer;
     int        bounced;
 };
 

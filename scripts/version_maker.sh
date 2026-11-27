@@ -4,8 +4,8 @@ OUT="osfmk/kern/version.c"
 
 YEAR="$(date '+%Y')"
 MAJOR="26"
-MINOR="2"
-REV="9"
+MINOR="3"
+REV="11"
 
 VERSION="$MAJOR.$MINOR.$REV"
 DATE="$(date '+%a %b %d %Y')"
@@ -22,12 +22,12 @@ cat > "$OUT" <<EOF
 
 const char version[]   = "xkern Kernel Version $VERSION: $DATE; root:xkern_${VERSION}~1/TEST_x86_64:from $COMPILED";
 const char ostype[]    = "xkern";
-const char osrelease[] = "$VERSION";
+const char kernrelease[] = "$VERSION";
 const char arch[]      = "x64_intel/amd";
-const int osrelease_major = $MAJOR;
-const int osrelease_minor = $MINOR;
-const int osrelease_rev   = $REV;
-const char lang[] = "c,cpp";
+const int kernrelease_major = $MAJOR;
+const int kernrelease_minor = $MINOR;
+const int kernrelease_rev   = $REV;
+const char lang[] = "c,cpp,xc";
 /*
     Version format:
       major = year - 2000

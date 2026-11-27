@@ -98,6 +98,11 @@ struct mb2_tag_framebuffer {
  */
 void multiboot2_parse(u64 mbi_phys, struct multiboot_info *out);
 
+/* Command line string from the raw MBI, without parsing the other tags.
+ * Returns "" when absent.  The pointer aliases the bootloader structure;
+ * litter_init() copies it, so callers must not keep it past early boot. */
+const char *multiboot2_cmdline(u64 mbi_phys);
+
 /* physical address of the MBI passed by the bootloader (for hand-off) */
 u64 multiboot2_phys(void);
 

@@ -1,6 +1,19 @@
 #ifndef INIT_RAM_GETTY_H
 #define INIT_RAM_GETTY_H
 
+/*
+ * initram getty - kernel-side init + getty for XKERN.
+ *
+ * Boot contract (see osfmk/x86_64/isr.asm):
+ *   struct task: sp at +0, cr3 at +8
+ *   g_cur_task / g_syscall_frame / sched_* / irq0_resume
+ *   syscall_dispatch(u32 num, u64 a1, u64 a2, u64 a3)
+ *
+ * No host syscalls are used here - the getty talks to the kernel
+ * directly (fs_*, task_*, klibc, vga). int 0x80 wrappers stay
+ * available via include/syscall.h but are not on the init path.
+ */
+
 #include "types.h"
 #include "multiboot.h"
 #include "syscall.h"
@@ -18,6 +31,8 @@
 #define TASK_ZOMBIE  1
 #define TASK_NEW     2
 #define TASK_WAITING 3
+
+#define INIT_APP_PATH "/Applications/init.app"
 
 struct xkern_fd {
     u32 type;       /* 0 = free, 1 = ramfs file, 2 = console */
@@ -39,6 +54,7 @@ enum init_cmd {
     CMD_SHELL,
     CMD_IDLE,
     CMD_EXIT,
+    CMD_APP,
 };
 
 /*
@@ -81,15 +97,16 @@ int  initram_collect(struct multiboot_info *mbi, struct ramfs *fs);
 void initram_reserve(void);
 int  initram_getty_init(struct ramfs *fs);
 
-/* script.c */
+/* script.c - kernel direct, no int 0x80 */
 void script_set_fs(struct ramfs *fs);
 struct script_task_data *script_task_data_new(void);
 int  script_tokenize(char *line, char *argv[]);
-int  script_exec(struct ramfs *fs, int argc, char *argv[]);
-int  script_run(struct ramfs *fs, const char *path);
-void script_shell(struct ramfs *fs);
+int  script_exec(int argc, char *argv[]);
+int  script_run(const char *path);
+void script_shell(void);
 void script_task_main(void);
 int  spawn_task(const char *path, const char *argline);
+void getty_sleep_ms(u32 ms);
 
 /* fs.c */
 void fs_task_init(struct task *t);
@@ -112,6 +129,7 @@ int valid_args(const char *name, int nargs);
 /* proc.c */
 extern struct task *g_cur_task;
 extern void irq0_resume(void);
+extern void sched_task_start(void);
 void sched_start(void);
 void sched_switch(void);
 void sched_boot(struct task *idle);
