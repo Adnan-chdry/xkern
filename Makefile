@@ -310,6 +310,15 @@ ifeq ($(GRUB_PLAT_DIR),)
 GRUB_PLAT_DIR := tools/grub/i386-pc
 endif
 
+# When x86_64-efi modules are installed, build a hybrid ISO: GRUB on UEFI
+# calls GOP and hands the mode to the kernel through the Multiboot 2
+# framebuffer tag, the same way the BIOS/VBE path does.
+GRUB_EFI_DIR := $(shell find /usr/lib/grub -maxdepth 1 -type d -name 'x86_64-efi' 2>/dev/null | head -1)
+GRUB_DIRS := --directory=$(GRUB_PLAT_DIR)
+ifneq ($(GRUB_EFI_DIR),)
+GRUB_DIRS += --directory=$(GRUB_EFI_DIR)
+endif
+
 GRUB_PC_VER = 2.12-1ubuntu7.3
 GRUB_PC_DEB = tools/grub/grub-pc-bin_$(GRUB_PC_VER)_amd64.deb
 GRUB_PC_URL = "https://archive.ubuntu.com/ubuntu/pool/main/g/grub2/grub-pc-bin_$(GRUB_PC_VER)_amd64.deb"
@@ -329,14 +338,19 @@ $(GRUB_PLAT_DIR)/boot.img:
 	$(Q)rm -rf tools/grub/deb
 endif
 
-$(TARGET).iso: $(TARGET) $(INITRAMFS) $(GRUB_PLAT_DIR)/boot.img
-	$(Q)echo "ISO     $@ (grub-mkrescue, BIOS, initramfs module)"
+$(TARGET).iso: $(TARGET) $(INITRAMFS) $(GRUB_PLAT_DIR)/boot.img iso/boot/grub/grub.cfg
+	$(Q)echo "ISO     $@ (grub-mkrescue, BIOS+UEFI, initramfs module)"
 	$(Q)mkdir -p iso/boot/grub iso/boot/grub/fonts
 	$(Q)cp $(TARGET) iso/boot/kernel
 	$(Q)cp /usr/share/grub/unicode.pf2 iso/boot/grub/fonts/unicode.pf2
-	$(Q)grub-mkrescue --directory=$(GRUB_PLAT_DIR) -o $@ iso
+	$(Q)grub-mkrescue $(GRUB_DIRS) -o $@ iso
 
 iso: $(TARGET).iso
+
+run-efi: $(TARGET).iso
+	$(Q)echo "QEMU    $< (UEFI/OVMF, GRUB GOP handoff)"
+	$(Q)qemu-system-x86_64 -bios /usr/share/edk2/x64/OVMF.4m.fd \
+		-cdrom $< -nographic -no-reboot
 
 # ncurses configuration editor: kernel.config + sysrc/initrd options.
 kmenuconfig menuconfig:

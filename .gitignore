@@ -1,6 +1,7 @@
 .header_check_done
 
 # Build artifacts
+*.xa
 *.o
 *.d
 *.iso
