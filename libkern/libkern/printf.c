@@ -5,8 +5,7 @@
 #include "serial.h"
 #include "IOGraphicsFamily/fb.h"
 #include "IOGraphicsFamily/font.h"
-#include "gpukit/lv_console.h"
-#include "gpukit/lv_app_console.h"
+#include "IOGraphicsFamily/nconsole.h"
 #include "init_ram_getty.h"
 #include "float.h"
 #include "math.h"
@@ -46,6 +45,76 @@ void console_enable_sysrc_style(void)
 void console_sysrc_style(int on)
 {
     g_current_style = (on && g_sysrc_style_enabled) ? 1 : 0;
+}
+
+/*
+ * One policy for every console writer: choose the sink, route line endings,
+ * and mirror to serial with CRLF.  Keyboard echo, filesystem console writes
+ * and printf() all go through here so they cannot disagree.
+ */
+static void console_target(char c, u32 console, u8 style)
+{
+    if (nconsole_active()) {
+        nconsole_putc(console, c, style);
+    } else if (!nconsole_ready() && framebuffer_ready()) {
+        /* Only before the native console has been initialised.  Once a GUI
+         * calls nconsole_stop() we must not draw text over its widgets. */
+        font_putc(c);
+    } else if (c == '\b') {
+        vga_backspace();
+    } else {
+        vga_putchar(c);
+    }
+}
+
+static void console_serial_mirror(char c)
+{
+#if SERIAL_LOGGING == 1
+    if (c == '\n')
+        serial_putchar('\r');
+    serial_putchar(c);
+#endif
+}
+
+static void console_sink(char c, u32 console, u8 style)
+{
+    console_target(c, console, style);
+    console_serial_mirror(c);
+}
+
+/* Interactive echo / syscall console writes.  These belong to the task's
+ * console only; they are not duplicated into the log window. */
+void console_putc(char c)
+{
+    u32 console = (g_cur_task && g_cur_task->console)
+                ? g_cur_task->console : 1;
+
+    console_sink(c, console, 0);
+}
+
+/* printf()/klog() text is diagnostic output: keep it in the kernel log window
+ * and mirror it to the interactive console so debug lines are visible on
+ * whichever screen the user is looking at.  Serial still gets one CRLF. */
+void console_log_putc(char c)
+{
+    u8 style = (u8)g_current_style;
+
+    console_target(c, NCON_SCREEN_KERNEL, style);
+    if (nconsole_active())
+        console_target(c, NCON_SCREEN_APP, style);
+    console_serial_mirror(c);
+}
+
+/* Keyboard/USB echo must follow the visible login console, not whichever
+ * kernel task happened to be scheduled when the IRQ arrived. */
+void console_echo_putc(char c)
+{
+    u32 console = nconsole_active()
+                ? NCON_SCREEN_APP
+                : ((g_cur_task && g_cur_task->console)
+                   ? g_cur_task->console : 1);
+
+    console_sink(c, console, 0);
 }
 
 static const double _ftoa_pow10[] = {
@@ -234,28 +303,9 @@ static void print_char(char **buf, u32 *pos, u32 n, char c)
             (*pos)++;
         }
     } else {
-        /* App tasks (PID 2 shell and children) own console 2.  Everything
-         * else writes to the log console on screen 1. */
-        u32 console = (g_cur_task && g_cur_task->console)
-                    ? g_cur_task->console : 1;
-        if (console == 2 && lv_app_console_active()) {
-            lv_app_console_putc(c);
-            #if SERIAL_LOGGING==1
-            serial_putchar(c);
-            #endif
-        }else if (lv_console_active()) {
-            lv_console_putc_styled(c, (u8)g_current_style);
-            #if SERIAL_LOGGING==1
-            serial_putchar(c);
-            #endif
-        }else if (framebuffer_ready()) {
-            font_putc(c);
-            #if SERIAL_LOGGING==1
-            serial_putchar(c);
-            #endif
-        } else {
-            vga_putchar(c);
-        }
+        /* printf()/klog() are diagnostics: log window + visible app console
+         * mirror.  Interactive app output uses console_putc() instead. */
+        console_log_putc(c);
         (*pos)++;
     }
 }
@@ -346,7 +396,7 @@ int vsnprintf(char *buf, u32 n, const char *fmt, va_list ap)
             case 'i':
                 val64 = lng >= 2 ? (unsigned long long)va_arg(ap, long long)
                       : lng == 1 ? (unsigned long long)(long)va_arg(ap, long)
-                                 : (u32)va_arg(ap, int);
+                                 : (unsigned long long)(long long)va_arg(ap, int);
                 print_num64(buf ? &buf : 0, &pos, n, val64, 10, 0, 1, width, zero);
                 break;
             case 'u':

@@ -15,7 +15,7 @@ initrd_stage/
 test/initrd/
 devkits/gpukit/payload/
 osfmk/kern/version.c
-
+init.root-owned-old/
 # Python caches
 __pycache__/
 *.py[cod]

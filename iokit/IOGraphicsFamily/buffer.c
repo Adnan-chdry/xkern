@@ -39,6 +39,12 @@ int framebuffer_buffer_init(uint32_t pitch, uint32_t height)
     for (uint32_t i = 1; i < pages; i++) {
         uint32_t next = pmm_alloc();
         if (!next || next != prev - PAGE_SIZE) {
+            /* PMM hands out descending pages; return the partial run so a
+             * failed late allocation does not leak physical memory. */
+            for (u64 addr = prev; addr <= first; addr += PAGE_SIZE)
+                pmm_free(addr);
+            if (next)
+                pmm_free(next);
             return 0;
         }
         prev = next;

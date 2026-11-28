@@ -27,9 +27,9 @@ static void klog_emit(const char *driver, const char *buf)
                    "%s: %s\n",
                 driver, buf);
 
-    /* sink (fb or vga) selected by printf */
+    /* sink (fb or vga) selected by printf.  `line` is a stack buffer; the
+     * old free() here corrupted the LVGL heap and garbled console text. */
     klibc.printf("%s", line);
-    klibc.free(line);
 }
 
 void klog_vlvl(const char *driver, const char *fmt, va_list ap)

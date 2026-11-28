@@ -6,6 +6,7 @@
 
 #define XHCI_RING_ITEMS          16
 #define XHCI_RING_SIZE           (XHCI_RING_ITEMS * sizeof(struct xhci_trb))
+#define XHCI_MAX_RINGS           256
 
 #define XHCI_CMD_RS              (1<<0)
 #define XHCI_CMD_HCRST           (1<<1)
@@ -73,6 +74,7 @@
 
 #define TRB_CR_BSR               (1<<9)
 #define TRB_CR_DC                (1<<9)
+#define TRB_CR_TSP               (1<<9)  /* reset endpoint: preserve toggle */
 
 #define TRB_LK_TC                (1<<1)
 
@@ -279,12 +281,27 @@ struct xhci_ring {
     u32 cs;
 };
 
+struct xhci_ring_ref {
+    dma_addr_t dma;
+    struct xhci_ring *ring;
+};
+
 struct usb_xhci_s {
     struct usb_s usb;
 
     u32 ports;
     u32 slots;
     u8  context64;
+
+    /* Event-ring consumption is serialized: the hard IRQ only acknowledges
+     * the controller, all TRB draining happens from the polling context
+     * under this lock. */
+    volatile u32 event_lock;
+
+    /* DMA-address -> ring lookup for transfer/command completion events.
+     * Event TRBs carry bus addresses, which are not necessarily CPU VAs. */
+    struct xhci_ring_ref rings[XHCI_MAX_RINGS];
+    u32 ring_count;
 
     volatile struct xhci_caps *caps;
     volatile struct xhci_op   *op;
@@ -296,6 +313,11 @@ struct usb_xhci_s {
     struct xhci_ring    *cmds;
     struct xhci_ring    *evts;
     struct xhci_er_seg  *eseg;
+
+    /* Scratchpad arrays are tracked so failed controller setup can release
+     * every DMA allocation in one place. */
+    u64  *spba;
+    u32   spb;
 };
 
 struct xhci_pipe {
@@ -306,6 +328,10 @@ struct xhci_pipe {
     u32 epid;
     void *buf;
     int  bufused;
+    /* One outstanding transfer per endpoint ring until full TD tracking
+     * exists.  Prevents a timeout from leaving a stale TRB that corrupts
+     * the next transfer's completion. */
+    volatile u32 xfer_active;
 };
 
 int xhci_setup(void);

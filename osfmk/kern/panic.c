@@ -14,7 +14,7 @@
 #include "io.h"
 #include "paging.h"
 #include "tsc.h"
-#include "gpukit/lv_console.h"
+#include "IOGraphicsFamily/nconsole.h"
 #include "string.h"
 #include "klibc.h"
 #include "version.h"
@@ -296,9 +296,9 @@ int panic(const char *msg)
     klibc.printf("Arch: %s\n",arch);
     klog_lvl("kernel", "panic: %s || system halted", msg ? msg : "?");
 
-    /* push the console fully to the bottom before execution stops */
-    if (lv_console_active())
-        lv_console_settle();
+    /* push the native console fully to the bottom before execution stops */
+    nconsole_scroll_bottom();
+    nconsole_settle();
     tsc_disable();                          /* no timestamps past this point */
 
     for (;;)

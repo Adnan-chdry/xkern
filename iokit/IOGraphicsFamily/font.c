@@ -12,12 +12,12 @@ struct font_set {
 };
 
 static const struct font_set sets[] = {
-    [FONT_9X8]  = { font9x8_glyphs,  8, 9, 8  },
-    [FONT_6X12] = { font6x12_glyphs, 6, 6, 12 },
+    [FONT_9X8]  = { (const u8 *)font9x8_glyphs,  8, 9, 8  },
+    [FONT_6X12] = { (const u8 *)font6x12_glyphs, 6, 6, 12 },
 };
 #define FONT_SET_COUNT (sizeof(sets) / sizeof(sets[0]))
 
-static int active = FONT_9X8;
+static int active = FONT_6X12;
 
 static u32 columns;
 static u32 rows;
@@ -60,7 +60,7 @@ static void font_draw(char c)
         return;
 
     const struct font_set *f = &sets[active];
-    const u8 *glyph = f->glyphs[(u8)c - 0x20];
+    const u8 *glyph = f->glyphs + ((u8)c - 0x20) * f->h;
 
     u32 px = cursor_x * f->cell_w;
     u32 py = cursor_y * f->h;
@@ -89,6 +89,19 @@ void font_putc(char c)
     }
     else if (c == '\r') {
         cursor_x = 0;
+    }
+    else if (c == '\b') {
+        /* Erase the previous cell instead of drawing glyph 0x08. */
+        if (cursor_x > 0) {
+            cursor_x--;
+        } else if (cursor_y > 0) {
+            cursor_y--;
+            cursor_x = columns - 1;
+        }
+        font_draw_glyph(cursor_x * sets[active].cell_w,
+                        cursor_y * sets[active].h,
+                        ' ', BG_DEFAULT, BG_DEFAULT);
+        framebuffer_flush();
     }
     else if ((u8)c >= 0x20 && (u8)c <= 0x7F) {
         font_draw(c);
@@ -126,7 +139,7 @@ void font_draw_glyph(u32 x, u32 y, char c, u32 fg, u32 bg)
         return;
 
     const struct font_set *f = &sets[active];
-    const u8 *glyph = f->glyphs[(u8)c - 0x20];
+    const u8 *glyph = f->glyphs + ((u8)c - 0x20) * f->h;
 
     int transparent = (bg == 0xFFFFFFFF);
 

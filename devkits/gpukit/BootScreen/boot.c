@@ -14,9 +14,10 @@
 #include "types.h"
 #include "kernel.h"
 #include "multiboot.h"
-#include "IOGraphicsFamily/fb.h"
+#include "IOGraphicsFamily/graphics.h"
 #include "lvgl.h"
-#include "gpukit/lv_app_console.h"
+#include "gpukit/lv_port.h"
+#include "IOGraphicsFamily/nconsole.h"
 #include "printf.h"
 #include "litter.h"
 
@@ -36,28 +37,12 @@ extern void tsc_init(void);
 
 static void early_fb_init(struct multiboot_info *mbi)
 {
-    if (!(mbi->flags & MULTIBOOT_FRAMEBUFFER) ||
-        mbi->framebuffer_type == MULTIBOOT_FRAMEBUFFER_TYPE_EGA_TEXT ||
-        mbi->framebuffer_pitch == 0) {
+    if (!graphics_init_early(mbi)) {
         klog("boot", "no framebuffer available, skipping splash");
         return;
     }
 
-    framebuffer_init(
-        mbi->framebuffer_addr,
-        mbi->framebuffer_width,
-        mbi->framebuffer_height,
-        mbi->framebuffer_pitch,
-        mbi->framebuffer_bpp,
-        mbi->framebuffer_red_mask_size,
-        mbi->framebuffer_red_field_position,
-        mbi->framebuffer_green_mask_size,
-        mbi->framebuffer_green_field_position,
-        mbi->framebuffer_blue_mask_size,
-        mbi->framebuffer_blue_field_position
-    );
-
-    framebuffer_clear(0x000000);
+    graphics_clear(0x000000);
 
     klog("boot", "early framebuffer: %ux%u %u bpp @ 0x%llx",
          mbi->framebuffer_width, mbi->framebuffer_height,
@@ -69,52 +54,50 @@ static void early_fb_init(struct multiboot_info *mbi)
 /* ===================================================================== */
 
 /*
- *  Console 0 – plymouth splash (built by plymouth_run on lv_scr_act).
- *  Console 1 – kernel text console (built by lv_console_start).
- *
- *  Console1 is created early so lv_console_start() builds its text
- *  label there.  We switch back to console0 (splash) afterwards so
- *  the splash stays visible.  switch_console() loads console1 when
- *  kernel_main is ready.
+ * Console 0 – splash/blank.  1 – kernel logs.  2 – app/shell/login.
+ * 3 – spare.  The native console owns all four; LVGL is only used by the
+ * early plymouth splash and later desktop environments.
  */
-static lv_obj_t *g_console0;
-static lv_obj_t *g_console1;
-static lv_obj_t *g_screens[4];
-static u32 g_active_screen;
-
 void switch_console(void)
 {
-    if (!g_console1)
-        return;   /* plymouth disabled — klog already on the active screen */
-    lv_scr_load(g_console1);
-    g_active_screen = 1;
-    lv_obj_clean(g_console0);
+    nconsole_switch(NCON_SCREEN_KERNEL);
     klog("boot", "console0 shifted to console1 (splash dismissed)");
 }
 
 void restore_console0(void)
 {
-    if (!g_console0)
-        return;   /* plymouth disabled — nothing to restore */
-    lv_scr_load(g_console0);
-    g_active_screen = 0;
+    nconsole_switch(NCON_SCREEN_SPLASH);
 }
 
-/* ctrl+<0-3> entry point.  Screens: 0 splash, 1 kernel logs, 2 apps/shell,
- * 3 spare.  Each screen owns its own label/buffer, so switching never mixes
- * log output with interactive app output. */
+/* ctrl+<0-3> entry point.  Redraw is immediate in task context and deferred
+ * when called from IRQ1. */
 void console_switch_screen(u32 screen)
 {
-    if (screen >= 4 || !g_screens[screen])
-        return;
-    lv_scr_load(g_screens[screen]);
-    g_active_screen = screen;
-    klog("console", "screen %u active", screen);
+    nconsole_switch(screen);
 }
 
 u32 console_current_screen(void)
 {
-    return g_active_screen;
+    return nconsole_current_screen();
+}
+
+/* -------------------------------------------------------------------- */
+/* Free scrolling                                                         */
+/* -------------------------------------------------------------------- */
+
+void console_scroll(s32 dy)
+{
+    nconsole_scroll(dy);
+}
+
+void console_scroll_top(void)
+{
+    nconsole_scroll_top();
+}
+
+void console_scroll_bottom(void)
+{
+    nconsole_scroll_bottom();
 }
 
 /* Called by sysrc (PID 1) when it takes over boot.  Only console_log()
@@ -123,39 +106,6 @@ u32 console_current_screen(void)
 void console_set_sysrc_theme(void)
 {
     console_enable_sysrc_style();
-}
-
-static void create_console1(void)
-{
-    /* save the splash screen */
-    g_console0 = lv_scr_act();
-    g_screens[0] = g_console0;
-
-    /* create console1 (blank black screen) */
-    g_console1 = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(g_console1, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(g_console1, LV_OPA_COVER, 0);
-    g_screens[1] = g_console1;
-
-    /* temporarily load console1 so lv_console_start() builds on it */
-    lv_scr_load(g_console1);
-    g_active_screen = 1;
-}
-
-static void create_app_screens(u32 width, u32 height)
-{
-    /* screen 2: XC apps + shell; screen 3: spare console */
-    g_screens[2] = lv_obj_create(NULL);
-    g_screens[3] = lv_obj_create(NULL);
-    for (u32 i = 2; i < 4; i++) {
-        lv_obj_set_style_bg_color(g_screens[i], lv_color_hex(0x000000), 0);
-        lv_obj_set_style_bg_opa(g_screens[i], LV_OPA_COVER, 0);
-    }
-    lv_app_console_start(g_screens[2], width, height);
-
-    /* lv_console_start() still needs to build its label on screen 1 */
-    lv_scr_load(g_console1);
-    g_active_screen = 1;
 }
 
 /* ===================================================================== */
@@ -200,25 +150,20 @@ void boot_run(u64 mbi_phys)
             klog("boot", "AP cpu1 online (dispatch not yet active)");
     }
 
-    /* build the plymouth splash on console0 (non-blocking) */
-    if (BOOT_ENABLE_PLYMOUTH && !litter_minimal()) {
-        plymouth_run();
-
-        /*
-         * Create console1 and temporarily load it so that lv_console_start()
-         * (called from kernel_main → kernel_framebuff_init) builds its text
-         * label on console1 instead of console0.
-         */
-        create_console1();
-        create_app_screens(mbi.framebuffer_width, mbi.framebuffer_height);
-        klog("boot", "splash, consoles 1-3 ready, handing off to kernel_main");
+    /* The splash is optional; the native text consoles are initialised in
+     * kernel_main() once paging and the late framebuffer backend are ready. */
+    if (graphics_ready()) {
+        if (BOOT_ENABLE_PLYMOUTH && !litter_minimal()) {
+            plymouth_run();
+        } else {
+            klog("boot", "plymouth disabled — kernel text renders directly");
+        }
     } else {
-        klog("boot", "plymouth disabled — kernel text renders directly");
+        klog("boot", "no framebuffer — consoles unavailable");
     }
 
     g_boot_phase = 1;
 
-    /* hand off to kernel_main — console1 is active for lv_console to build on */
     kernel_main(mbi_phys);
 }
 

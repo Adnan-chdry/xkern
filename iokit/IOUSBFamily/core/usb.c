@@ -156,6 +156,44 @@ void *usb_dma_alloc_aligned(size_t size, u32 align)
     return p;
 }
 
+void usb_dma_free(void *ptr, size_t size, u32 align)
+{
+    if (!ptr || size == 0 || size > USB_DMA_PAGE_SIZE)
+        return;
+    if (align == 0)
+        align = USB_DMA_MIN_ALIGN;
+    if (align < USB_DMA_MIN_ALIGN)
+        align = USB_DMA_MIN_ALIGN;
+    if (align > USB_DMA_PAGE_SIZE || (align & (align - 1)) != 0)
+        return;
+
+    u32 carved = ALIGN((u32)size, align);
+    u64 addr = (u64)(u64)ptr;
+
+    for (u32 i = 0; i < g_dma_npages; i++) {
+        struct usb_dma_page *p = &g_dma_pages[i];
+        u64 start = p->backing.phys;
+        if (addr < start || addr >= start + USB_DMA_PAGE_SIZE)
+            continue;
+
+        u32 off = (u32)(addr - start);
+        if (off + carved <= USB_DMA_PAGE_SIZE)
+            klibc.memset(ptr, 0, carved);
+        else
+            klibc.memset(ptr, 0, size);
+
+        /* Reverse-order unwinding makes the block the newest carve on its
+         * page, so the bump offset can actually be given back. */
+        if (p->used == off + carved) {
+            p->used = off;
+            if (g_dma_total >= carved)
+                g_dma_total -= carved;
+            g_dma_cur = i;
+        }
+        return;
+    }
+}
+
 dma_addr_t usb_dma_to_bus(const void *va)
 {
     return (dma_addr_t)(u64)va;

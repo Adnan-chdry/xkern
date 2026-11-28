@@ -6,6 +6,7 @@
 #include "klog.h"
 #include "paging.h"
 #include "vga.h"
+#include "printf.h"
 #include "klibc.h"
 
 #define FS_MAX_ARGS 32
@@ -41,7 +42,7 @@ static void console_write(const void *buf, u32 n)
     u32 i;
 
     for (i = 0; i < n; i++)
-        vga_putchar((char)p[i]);
+        console_putc((char)p[i]);
 }
 
 static void console_read(void *buf, u32 n)

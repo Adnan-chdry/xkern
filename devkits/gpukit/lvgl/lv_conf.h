@@ -20,8 +20,9 @@
  *====================*/
 #define LV_MEM_CUSTOM 0
 #if LV_MEM_CUSTOM == 0
-    //#define LV_MEM_SIZE (4U * 1024U * 1024U)
-    #define LV_MEM_SIZE (4U * 2048U * 2048U)
+    /* 8 MiB is ample for the console/GUI widget trees and halves the old
+     * 16 MiB static pool.  Label text is now static (no per-pump churn). */
+    #define LV_MEM_SIZE (8U * 1024U * 1024U)
     #define LV_MEM_ADR  0
     #define LV_MEM_BUF_MAX_NUM 32
 #endif

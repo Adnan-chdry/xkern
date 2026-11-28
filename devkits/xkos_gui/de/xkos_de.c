@@ -20,8 +20,9 @@
 #include "../widget/widget.h"
 #include "../dbus/dbus.h"
 #include "lv_port.h"
-#include "gpukit/lv_console.h"
+#include "IOGraphicsFamily/nconsole.h"
 #include "IOGraphicsFamily/fb.h"
+#include "IOGraphicsFamily/graphics.h"
 #include "input.h"
 #include "tsc.h"
 #include "klog.h"
@@ -355,10 +356,10 @@ void xkos_de_run(void)
 
     klog("xkos.de", "starting desktop %ux%u", (u32)sw, (u32)sh);
 
-    /* Hand the screen to the DE: drop the kernel-log console.  Its per-tick
-     * screen-scroll (driven by the PIT IRQ) would otherwise shove our
-     * widgets off the top of the display. */
-    lv_console_stop();
+    /* Hand the screen to the DE: stop the native console so its logged
+     * text is no longer drawn over desktop widgets. */
+    nconsole_stop();
+    graphics_release_buffers();
     g_scr = lv_scr_act();
     lv_obj_clean(g_scr);
     lv_obj_scroll_to_y(g_scr, 0, LV_ANIM_OFF);

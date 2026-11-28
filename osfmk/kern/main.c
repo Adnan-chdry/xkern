@@ -18,7 +18,9 @@
 #include "doom.h"
 #include "xrecovery.h"
 #include "xdesktop.h"
-#include "gpukit/lv_console.h"
+#include "IOGraphicsFamily/graphics.h"
+#include "IOGraphicsFamily/i915/i915.h"
+#include "IOGraphicsFamily/nconsole.h"
 #include "boot.h"
 #include "config.h"
 #include "xkos_gui/dbus/dbus.h"
@@ -113,45 +115,36 @@ static void kernel_framebuff_init(struct multiboot_info *mbi)
         return;
     }
 
-    framebuffer_init(
-        mbi->framebuffer_addr,
-        mbi->framebuffer_width,
-        mbi->framebuffer_height,
-        mbi->framebuffer_pitch,
-        mbi->framebuffer_bpp,
-        mbi->framebuffer_red_mask_size,
-        mbi->framebuffer_red_field_position,
-        mbi->framebuffer_green_mask_size,
-        mbi->framebuffer_green_field_position,
-        mbi->framebuffer_blue_mask_size,
-        mbi->framebuffer_blue_field_position
-    );
+    graphics_init_late(mbi);
 
-    /* boot-arg "console=font6x12" selects the spleen font (default 9x8). */
-    if (mbi->flags & MULTIBOOT_CMDLINE) {
-        const char *cmdline = mbi->cmdline;
-
-        if (cmdline && strstr(cmdline, "console=font6x12")) {
+    /* Spleen 6x12 is the default console font.  Keep boot-arg overrides so
+     * the old 9x8 bitmap font is still available if a mode needs it. */
+    font_select(FONT_6X12);
+    if (mbi->flags & MULTIBOOT_CMDLINE && mbi->cmdline) {
+        if (strstr(mbi->cmdline, "console=font9x8"))
+            font_select(FONT_9X8);
+        else if (strstr(mbi->cmdline, "console=font6x12"))
             font_select(FONT_6X12);
-            klog("kernel.font", "console font set: spleen 6x12");
-        }
     }
 
     font_init(mbi);
-    framebuffer_clear(0x000000);
+    //framebuffer_clear(0x000000);
 
     klog("kernel.HWframe", "framebuffer initialized: %ux%u %u bpp @ 0x%llx",
          mbi->framebuffer_width, mbi->framebuffer_height,
          mbi->framebuffer_bpp,
          (unsigned long long)mbi->framebuffer_addr);
 
-    /* LVGL owns printf/klog from here; fall back to the bitmap console. */
-    if (lv_console_start(mbi->framebuffer_width, mbi->framebuffer_height)) {
-        klog("kernel.LVGL", "LVGL console active %ux%u",
+    /* Native framebuffer console owns printf/klog from here; serial keeps
+     * its own independent mirror. */
+    if (nconsole_init(mbi->framebuffer_width, mbi->framebuffer_height)) {
+        klog("kernel.console", "native console active %ux%u",
              mbi->framebuffer_width, mbi->framebuffer_height);
+        klog("kernel.font", "console font: %s",
+             font_current() == FONT_6X12 ? "spleen 6x12" : "classic 9x8");
         klibc.printf("%s\n", version);
     } else {
-        klog("kernel.LVGL", "LVGL console unavailable, font console in use");
+        klog("kernel.console", "native console unavailable, bitmap font in use");
     }
 }
 
@@ -222,6 +215,18 @@ static void __init(void)
     pci_scan();
     pci_list();
 
+#if I915_HW == 1
+    /* GOP/VBE handed us a framebuffer; i915 re-programs its own scanout to
+     * that same mode.  Non-Intel hardware keeps the software backend.
+     * -nogpu is an escape hatch for machines with buggy GOP/BIOS handoff. */
+    if (!litter_has("nogpu"))
+        i915_init();
+    else
+        klog("kernel.GPU", "boot-args: -nogpu, native modeset skipped");
+#endif
+    klog("kernel.GPU", "display backend: %s (%ux%u)",
+         graphics_backend(), graphics_width(), graphics_height());
+
 #if USB_HW == 1
     if (litter_usb_enabled())
         usb_setup(); /* requires pci_scan() */
@@ -230,8 +235,7 @@ static void __init(void)
 #endif
 
 #if USB_DEBUG == 1
-    if (lv_console_active())
-        lv_console_settle();
+    nconsole_settle();
 #else
     io_storage_init();
 
@@ -246,8 +250,7 @@ static void __init(void)
     HW_INF();
 
 #if VGA_CONSOLE == 0
-    if (lv_console_active())
-        lv_console_settle();
+    nconsole_settle();
 #endif
 
     /* switch from console0 (plymouth splash) to console1 (kernel text) */
@@ -277,6 +280,7 @@ void kernel_main(u64 mbi_phys)
     uint32_t count;
 
     multiboot2_parse(mbi_phys, &saved_mbi);
+    kernel_framebuff_init(&saved_mbi);
     klibc.printf("%s\n", version);
 
     /* memory and boot modules */
@@ -294,8 +298,8 @@ void kernel_main(u64 mbi_phys)
     gdt_details();
     cpu_init();
     print_boot_info(mbi_phys, &saved_mbi);
-    kernel_framebuff_init(&saved_mbi);
-    restore_console0();
+
+    //restore_console0();
 
     /* ACPI, initramfs, and interrupt routing */
     acpi_init();

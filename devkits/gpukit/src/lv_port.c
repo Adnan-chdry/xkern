@@ -21,11 +21,12 @@
 static u32 g_w, g_h;
 
 /* ------------------------------------------------------------------ */
-/* draw buffer  (static, kept in BSS)                                  */
-/* Sized for the largest mode we support outright (2560x1600).         */
-/* Larger displays fall back to partial redraw with this same buffer.  */
+/* draw buffer (static, kept in BSS)                                   */
+/* A quarter-VGA-sized buffer is enough for LVGL partial redraw and    */
+/* saves ~14 MiB of BSS compared with the old 2560x1600 full-screen    */
+/* buffer.  Bigger modes simply redraw in more flush passes.           */
 /* ------------------------------------------------------------------ */
-#define DRAW_BUF_MAX (2560u * 1600u)
+#define DRAW_BUF_MAX (640u * 480u)
 static lv_color_t g_buf1[DRAW_BUF_MAX];
 static lv_disp_draw_buf_t g_draw_buf;
 

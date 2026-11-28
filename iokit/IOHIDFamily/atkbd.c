@@ -7,15 +7,21 @@
 #include "idt.h"
 #include "klog.h"
 #include "klibc.h"
+#include "printf.h"
 #include "pit.h"
 #include "tsc.h"
 #include "serial.h"
 #include "boot.h"
 #include "loginct.h"
-#include "gpukit/lv_app_console.h"
 #include <kernel.config>
 
 #define ATKBD_TIMEOUT_MS 10000
+
+/* Native console free scroll: arrows move a couple of text lines,
+ * PageUp/PageDown a page.  Home/End jump to the oldest/newest line.  These
+ * calls only queue a request; nconsole_pump() renders in task context. */
+#define CONSOLE_LINE_STEP 2
+#define CONSOLE_PAGE_STEP 16
 
 static u8 g_keymap[128];
 static u8 g_keymap_shift[128];
@@ -65,10 +71,13 @@ static const u8 scancode_set1_shift[128] = {
     /* 0x78 */ 0,   0,  0,  0,   0,   0,   0,   0,
 };
 
-/* Both the IRQ handler and the LVGL poller drain port 0x60, and a machine
- * can have a PS/2 and a USB keyboard at once.  The same physical key can
- * therefore arrive twice within microseconds; drop exact same-key repeats
- * inside a 20 ms window (far shorter than any intentional double keypress). */
+/* A machine can have a PS/2 and a USB keyboard at once, so the same
+ * physical press can be delivered twice.  Suppress only near-simultaneous
+ * exact repeats (4 ms is below any intentional double keypress); held-key
+ * auto-repeat is handled separately by the slow typematic rate in
+ * atkbd_init(). */
+#define KBD_DEDUP_MS 4
+
 int kbd_push(char c)
 {
     static char last_c;
@@ -76,7 +85,7 @@ int kbd_push(char c)
     u64 now = tsc_ms();
     u32 next = (g_kbd_head + 1) % KBD_BUF_SIZE;
 
-    if (c && c == last_c && (now - last_ms) < 20)
+    if (c && c == last_c && (now - last_ms) < KBD_DEDUP_MS)
         return 0;
     last_c = c;
     last_ms = now;
@@ -94,14 +103,10 @@ static void kbd_echo(char c)
 {
     if (!loginct_echo_enabled())
         return;
-    if (lv_app_console_active()) {
-        lv_app_console_putc(c);
-        #if SERIAL_LOGGING==1
-        serial_putchar(c);
-        #endif
-    } else {
-        klibc.printf("%c", c);
-    }
+
+    /* Shared console policy pins echo to the interactive console, handles
+     * backspace erase and mirrors CRLF to serial. */
+    console_echo_putc(c);
 }
 
 static uint32_t atkbd_timeout_deadline(void) {
@@ -234,6 +239,17 @@ static void atkbd_process_scancode(u8 scancode) {
             if (ctrl && make >= 0x52 && make <= 0x55) {
                 console_switch_screen((u32)(make - 0x52));
                 return;
+            }
+
+            /* Navigation keys never produce text.  Queue a scroll instead:
+             * up/PageUp show older output, down/PageDown show newer output. */
+            if (!ctrl) {
+                if (make == 0x48) { console_scroll(-CONSOLE_LINE_STEP); return; }
+                if (make == 0x50) { console_scroll( CONSOLE_LINE_STEP); return; }
+                if (make == 0x49) { console_scroll(-CONSOLE_PAGE_STEP); return; }
+                if (make == 0x51) { console_scroll( CONSOLE_PAGE_STEP); return; }
+                if (make == 0x47) { console_scroll_top();    return; }
+                if (make == 0x4F) { console_scroll_bottom(); return; }
             }
 
             {

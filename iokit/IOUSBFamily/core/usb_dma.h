@@ -119,6 +119,17 @@ void usb_dma_reset(void);
 void *usb_dma_alloc(size_t size);
 void *usb_dma_alloc_aligned(size_t size, u32 align);
 
+/*
+ * Release a DMA-pool allocation made by the two helpers above.  'align'
+ * must match the alignment used for the allocation (0 means the default
+ * USB_DMA_MIN_ALIGN).  The pool is a bump allocator: memory is reclaimed
+ * only when this block is the most recent one carved from its page, which
+ * is true when callers unwind initialization in reverse order.  Even when
+ * the bump cannot be rolled back, the buffer is zeroed so stale descriptors
+ * cannot be revived.
+ */
+void usb_dma_free(void *ptr, size_t size, u32 align);
+
 /* Compatibility shims - prefer the directional API above. */
 static inline void usb_dma_flush(const void *ptr, u32 len)
 {

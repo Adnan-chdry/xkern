@@ -222,8 +222,12 @@ int pci_scan(void) {
 
 int pci_find_class(u8 class, u8 subclass, u8 progif,
                    u8 *bus, u8 *dev, u8 *func) {
+    if (!bus || !dev || !func)
+        return -1;
     for (int i = 0; i < g_pci_count; i++) {
         struct pci_device *pd = &g_pci_devices[i];
+        if (!pd->present)
+            continue;
         if (pd->class_code == class && pd->subclass == subclass
             && (progif == 0xFF || pd->progif == progif)) {
             *bus = pd->bus;
@@ -238,6 +242,8 @@ int pci_find_class(u8 class, u8 subclass, u8 progif,
 struct pci_device *pci_find_vendev(u16 vendor, u16 device) {
     for (int i = 0; i < g_pci_count; i++) {
         struct pci_device *pd = &g_pci_devices[i];
+        if (!pd->present)
+            continue;
         if (pd->vendor_id == vendor && pd->device_id == device)
             return pd;
     }

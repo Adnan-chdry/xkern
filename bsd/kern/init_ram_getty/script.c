@@ -157,18 +157,38 @@ int script_run(const char *path)
     if (!file)
         return -1;
 
-    for (i = 0; i <= file->size; i++) {
-        char c = i == file->size ? '\n' : (char)file->data[i];
+    for (i = 0; i < file->size; i++) {
+        char c = (char)file->data[i];
+        char *argv[INIT_TOKENS_MAX];
 
-        if (c == '\n' || line_len == sizeof(line) - 1) {
-            char *argv[INIT_TOKENS_MAX];
+        if (c == '\r')
+            continue;
 
+        if (c == '\n') {
+            if (line_len) {
+                line[line_len] = '\0';
+                script_exec(script_tokenize(line, argv), argv);
+                line_len = 0;
+            }
+            continue;
+        }
+
+        /* Overlong line: execute what we have and carry this character to
+         * the next line instead of dropping it. */
+        if (line_len == sizeof(line) - 1) {
             line[line_len] = '\0';
             script_exec(script_tokenize(line, argv), argv);
             line_len = 0;
-        } else if (c != '\r') {
-            line[line_len++] = c;
         }
+        line[line_len++] = c;
+    }
+
+    /* EOF only terminates a command when the file did not end in a newline. */
+    if (line_len) {
+        char *argv[INIT_TOKENS_MAX];
+
+        line[line_len] = '\0';
+        script_exec(script_tokenize(line, argv), argv);
     }
     return 0;
 }

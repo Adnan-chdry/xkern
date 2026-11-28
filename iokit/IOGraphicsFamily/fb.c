@@ -1,4 +1,5 @@
 #include "fb.h"
+#include "graphics.h"
 #include "font.h"
 #include "buffer.h"
 #include "paging.h"
@@ -7,13 +8,14 @@
 #include "klibc.h"
 
 static struct framebuffer fb;
+static uint64_t fb_phys;
 static int fb_ready = 0;
 static uint32_t fb_ring_top;
 
 static uint32_t fb_dirty_min;
 static uint32_t fb_dirty_max;
 
-/* derived pixel format (computed once in framebuffer_init) */
+/* derived pixel format (computed once in gfx_sw_init) */
 static uint8_t  fb_bytes_pp;            /* bpp / 8                          */
 static uint8_t  fb_rloss, fb_gloss, fb_bloss;   /* bits dropped: 8 - size   */
 
@@ -38,7 +40,7 @@ static inline uint32_t fb_pack(uint32_t color)
  * Map the hardware framebuffer for writing.
  *
  * The region is mapped write-combining (PAGE_CACHE_WC): the CPU's write
- * combining buffers coalesce the bursty row copies in framebuffer_flush()
+ * combining buffers coalesce the bursty row copies in gfx_sw_flush()
  * and, unlike write-back, the stores never evict hot lines from the cache.
  * On x86_64 the low-4G identity map covers QEMU-style framebuffers
  * directly; anything above 4 GiB is parked in the FB_VMAP_BASE window.
@@ -71,15 +73,15 @@ static uint8_t *fb_row_ptr(uint32_t y)
 
 static void fb_map_hw(void)
 {
-    uint64_t phys = (uint64_t)(uintptr_t)fb.address;
     uint64_t size = (uint64_t)fb.pitch * fb.height;
 
-    if (phys + size > 0x100000000ULL) {
+    fb.address = (uint8_t *)(uintptr_t)fb_phys;
+    if (fb_phys + size > 0x100000000ULL) {
         for (uint64_t i = 0; i < size; i += PAGE_SIZE)
-            paging_map_page(FB_VMAP_BASE + i, phys + i, PAGE_CACHE_WC);
+            paging_map_page(FB_VMAP_BASE + i, fb_phys + i, PAGE_CACHE_WC);
         fb.address = (uint8_t *)(uintptr_t)FB_VMAP_BASE;
     } else {
-        paging_map_region(phys, phys, size, PAGE_CACHE_WC);
+        paging_map_region(fb_phys, fb_phys, size, PAGE_CACHE_WC);
     }
 }
 
@@ -126,48 +128,47 @@ static inline void fb_store_pixel(uint8_t *p, uint32_t v)
     }
 }
 
-void framebuffer_init(
-    uint64_t address,
-    uint32_t width,
-    uint32_t height,
-    uint32_t pitch,
-    uint8_t bpp,
-
-    uint8_t red_mask_size,
-    uint8_t red_mask_shift,
-
-    uint8_t green_mask_size,
-    uint8_t green_mask_shift,
-
-    uint8_t blue_mask_size,
-    uint8_t blue_mask_shift
-)
+int gfx_sw_init(const struct graphics_mode *mode)
 {
-    fb.address = (uint8_t *)(uintptr_t)address;
+    uint8_t red_mask_size, red_mask_shift;
+    uint8_t green_mask_size, green_mask_shift;
+    uint8_t blue_mask_size, blue_mask_shift;
 
-    fb.width  = width;
-    fb.height = height;
-    fb.pitch  = pitch;
-    fb.bpp    = bpp;
+    if (!mode)
+        return 0;
+
+    fb_phys = mode->address;
+    fb.address = (uint8_t *)(uintptr_t)mode->address;
+
+    fb.width  = mode->width;
+    fb.height = mode->height;
+    fb.pitch  = mode->pitch;
+    fb.bpp    = mode->bpp;
+
+    red_mask_size  = mode->red_mask_size;
+    red_mask_shift = mode->red_mask_shift;
+    green_mask_size  = mode->green_mask_size;
+    green_mask_shift = mode->green_mask_shift;
+    blue_mask_size  = mode->blue_mask_size;
+    blue_mask_shift = mode->blue_mask_shift;
 
     fb.red_mask_size  = red_mask_size;
     fb.red_mask_shift = red_mask_shift;
-
     fb.green_mask_size  = green_mask_size;
     fb.green_mask_shift = green_mask_shift;
-
     fb.blue_mask_size  = blue_mask_size;
     fb.blue_mask_shift = blue_mask_shift;
 
     /* ---- derive the pixel format -------------------------------- */
-    if (bpp < 8 || bpp % 8 || !width || !height || !pitch) {
+    if (mode->bpp < 8 || mode->bpp % 8 || !mode->width ||
+        !mode->height || !mode->pitch || !mode->address) {
         klog("kernel.HWframe", "unsupported framebuffer mode "
              "%ux%u %u bpp, keeping text console",
-             width, height, bpp);
+             mode->width, mode->height, mode->bpp);
         fb_ready = 0;
-        return;
+        return 0;
     }
-    fb_bytes_pp = bpp / 8;
+    fb_bytes_pp = mode->bpp / 8;
 
     /*
      * Standard RGB layouts per depth, used when the bootloader omits
@@ -175,7 +176,7 @@ void framebuffer_init(
      * a channel can't be represented would render wrong colours).
      */
     if (!red_mask_size || !green_mask_size || !blue_mask_size) {
-        switch (bpp) {
+        switch (mode->bpp) {
         case 32:
         case 24:
             red_mask_size = 8;  red_mask_shift = 16;
@@ -212,20 +213,24 @@ void framebuffer_init(
     fb_bloss = (uint8_t)(blue_mask_size  ? 8 - blue_mask_size  : 8);
 
     klog("kernel.HWframe", "mode %ux%u %u bpp pitch %u r%u:%u g%u:%u b%u:%u",
-         width, height, bpp, pitch,
+         mode->width, mode->height, mode->bpp, mode->pitch,
          red_mask_size, red_mask_shift,
          green_mask_size, green_mask_shift,
          blue_mask_size, blue_mask_shift);
 
     fb_ready = 1;
+    fb_ring_top = 0;
     fb_reset_dirty();
 
     fb_map_hw();
 
-    framebuffer_buffer_init(pitch, height);
+    /* After paging_init() this allocates a shadow buffer; the early call
+     * (before PMM is up) simply keeps direct framebuffer drawing. */
+    framebuffer_buffer_init(fb.pitch, fb.height);
+    return 1;
 }
 
-void framebuffer_flush(void)
+void gfx_sw_flush(void)
 {
     if (!fb_ready || fb_dirty_min >= fb_dirty_max)
         return;
@@ -256,7 +261,7 @@ void framebuffer_flush(void)
     fb_reset_dirty();
 }
 
-void framebuffer_putpixel(
+void gfx_sw_putpixel(
     uint32_t x,
     uint32_t y,
     uint32_t color)
@@ -270,7 +275,7 @@ void framebuffer_putpixel(
     fb_mark_dirty(y);
 }
 
-void framebuffer_putpixels(
+void gfx_sw_putpixels(
     uint32_t x,
     uint32_t y,
     const uint32_t *pixels,
@@ -381,7 +386,7 @@ static void fb_fill_rect_8(uint32_t x, uint32_t y,
     }
 }
 
-void framebuffer_fill_rect(uint32_t x, uint32_t y,
+void gfx_sw_fill_rect(uint32_t x, uint32_t y,
                            uint32_t width, uint32_t height, uint32_t color)
 {
     if (!fb_ready || width == 0 || height == 0)
@@ -408,13 +413,13 @@ void framebuffer_fill_rect(uint32_t x, uint32_t y,
     }
 }
 
-void framebuffer_clear(uint32_t color)
+void gfx_sw_clear(uint32_t color)
 {
-    framebuffer_fill_rect(0, 0, fb.width, fb.height, color);
-    framebuffer_flush();
+    gfx_sw_fill_rect(0, 0, fb.width, fb.height, color);
+    gfx_sw_flush();
 }
 
-void framebuffer_scroll_up(uint32_t lines)
+void gfx_sw_scroll_up(uint32_t lines)
 {
     if (!fb_ready || lines == 0)
         return;
@@ -425,13 +430,13 @@ void framebuffer_scroll_up(uint32_t lines)
             for (uint32_t y = 0; y < fb.height; y++)
                 klibc.memset(fb_row_ptr(y), 0x00, fb.pitch);
             fb_mark_all_dirty();
-            framebuffer_flush();
+            gfx_sw_flush();
             return;
         }
         framebuffer_buffer_free_past(&fb_ring_top, fb.height, lines);
         fb_ring_top += lines;
         fb_mark_all_dirty();
-        framebuffer_flush();
+        gfx_sw_flush();
         return;
     }
 
@@ -440,7 +445,7 @@ void framebuffer_scroll_up(uint32_t lines)
 
     if (lines >= fb.height) {
         klibc.memset(buf, 0x00, (unsigned int)fb.height * bytes_per_row);
-        framebuffer_flush();
+        gfx_sw_flush();
         return;
     }
 
@@ -451,33 +456,33 @@ void framebuffer_scroll_up(uint32_t lines)
         klibc.memset(buf + y * bytes_per_row, 0x00, bytes_per_row);
     }
 
-    framebuffer_flush();
+    gfx_sw_flush();
 }
 
-int framebuffer_ready(void)
+int gfx_sw_ready(void)
 {
     return fb_ready;
 }
 
-u32 framebuffer_width(void)
+u32 gfx_sw_width(void)
 {
     return fb.width;
 }
 
-u32 framebuffer_height(void)
+u32 gfx_sw_height(void)
 {
     return fb.height;
 }
 
-void framebuffer_rect(
+void gfx_sw_rect(
     uint32_t x,
     uint32_t y,
     uint32_t width,
     uint32_t height,
     uint32_t color)
 {
-    framebuffer_fill_rect(x, y, width, height, color);
-    framebuffer_flush();
+    gfx_sw_fill_rect(x, y, width, height, color);
+    gfx_sw_flush();
 }
 
 void fb_print(const char *s)
@@ -487,3 +492,32 @@ void fb_print(const char *s)
 
     font_puts(s);
 }
+
+void gfx_sw_release_buffers(void)
+{
+    fb_ring_top = 0;
+    fb_reset_dirty();
+    framebuffer_buffer_free();
+}
+
+static void gfx_sw_deinit(void)
+{
+    gfx_sw_release_buffers();
+    fb_ready = 0;
+}
+
+const struct graphics_ops gfx_sw_ops = {
+    .name       = "software framebuffer",
+    .init       = gfx_sw_init,
+    .deinit     = gfx_sw_deinit,
+    .ready      = gfx_sw_ready,
+    .width      = gfx_sw_width,
+    .height     = gfx_sw_height,
+    .putpixel   = gfx_sw_putpixel,
+    .putpixels  = gfx_sw_putpixels,
+    .fill_rect  = gfx_sw_fill_rect,
+    .clear      = gfx_sw_clear,
+    .flush      = gfx_sw_flush,
+    .scroll_up  = gfx_sw_scroll_up,
+    .rect       = gfx_sw_rect,
+};

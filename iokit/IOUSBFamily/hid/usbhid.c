@@ -4,6 +4,7 @@
 #include "atmouse.h"
 #include "serial.h"
 #include "vga.h"
+#include "printf.h"
 #include "stdio.h"
 #include "string.h"
 #include "klog.h"
@@ -325,12 +326,8 @@ static void parse_keyboard_report(struct pipe_node *node, u8 *report)
         if (!kbd_push(c))
             continue;
         usbhid_kbd_push_char(c);
-        if (loginct_echo_enabled()) {
-            if (c == '\b')
-                vga_backspace();
-            else
-                vga_putchar(c);
-        }
+        if (loginct_echo_enabled())
+            console_echo_putc(c);
     }
     klibc.memcpy(node->prev_report, report, HID_KBD_REPORT_SIZE);
 }

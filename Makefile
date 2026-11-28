@@ -74,16 +74,17 @@ MEM_OBJS  = pexpert/x86_64/e820.o osfmk/vm/pmm.o osfmk/vm/paging.o
 DRV_OBJS  = osfmk/console/vga.o osfmk/console/serial.o libkern/libkern/klog.o libkern/libkern/stage_3_log.o libkern/libkern/logger.o \
             iokit/IOHIDFamily/atkbd.o iokit/IOHIDFamily/atmouse.o \
             osfmk/x86_64/idt.o osfmk/x86_64/pic.o osfmk/x86_64/isr.o
-KERN_OBJS = osfmk/kern/hw_class.o devkits/gpukit/src/lv_font_console_8x16.o osfmk/userDEMO.o osfmk/kern/main.o osfmk/kern/version.o osfmk/kern/sh.o osfmk/kern/dinit.o osfmk/kern/panic.o \
-            iokit/IOGraphicsFamily/fb.o iokit/IOGraphicsFamily/font9x8.o iokit/IOGraphicsFamily/font6x12.o \
-            iokit/IOGraphicsFamily/font.o iokit/IOGraphicsFamily/buffer.o iokit/IOServiceFamily/io_service.o
+KERN_OBJS = osfmk/kern/hw_class.o osfmk/userDEMO.o osfmk/kern/main.o osfmk/kern/version.o osfmk/kern/sh.o osfmk/kern/dinit.o osfmk/kern/panic.o \
+            iokit/IOGraphicsFamily/fb.o iokit/IOGraphicsFamily/graphics.o \
+            iokit/IOGraphicsFamily/i915/i915.o \
+            iokit/IOGraphicsFamily/font9x8.o iokit/IOGraphicsFamily/font6x12.o \
+            iokit/IOGraphicsFamily/font.o iokit/IOGraphicsFamily/buffer.o \
+            iokit/IOGraphicsFamily/nconsole.o iokit/IOServiceFamily/io_service.o
 GAME_OBJS = game/gfx.o game/input.o game/engine.o game/demo.o game/pizza.o game/doom.o pexpert/hw-report.o pexpert/x86_64/cpu.o
 include devkits/gpukit/lvgl/Makefile
 LVGL_OBJ := $(LVGL_SRC:.c=.o)
 
-GPUKIT_OBJS = devkits/gpukit/src/lv_port.o devkits/gpukit/src/lv_console.o \
-              devkits/gpukit/src/lv_app_console.o \
-              devkits/gpukit/src/cursor_block_console.o \
+GPUKIT_OBJS = devkits/gpukit/src/lv_port.o \
               devkits/gpukit/BootScreen/boot.o devkits/gpukit/BootScreen/plymouth.o \
               devkits/gpukit/BootScreen/background_tasks.o
 
@@ -310,14 +311,22 @@ ifeq ($(GRUB_PLAT_DIR),)
 GRUB_PLAT_DIR := tools/grub/i386-pc
 endif
 
-# When x86_64-efi modules are installed, build a hybrid ISO: GRUB on UEFI
-# calls GOP and hands the mode to the kernel through the Multiboot 2
-# framebuffer tag, the same way the BIOS/VBE path does.
+# grub-mkrescue auto-detects every platform installed in /usr/lib/grub and
+# emits both the BIOS El Torito image and the EFI boot image.  Passing an
+# explicit --directory restricts it to a single platform (the last one wins),
+# which silently produces a BIOS-only or UEFI-only ISO.  Only use --directory
+# for the downloaded fallback module tree.
 GRUB_EFI_DIR := $(shell find /usr/lib/grub -maxdepth 1 -type d -name 'x86_64-efi' 2>/dev/null | head -1)
+GRUB_DIRS :=
+ifeq ($(GRUB_PLAT_DIR),tools/grub/i386-pc)
 GRUB_DIRS := --directory=$(GRUB_PLAT_DIR)
-ifneq ($(GRUB_EFI_DIR),)
-GRUB_DIRS += --directory=$(GRUB_EFI_DIR)
 endif
+
+# EFI-only ISO for modern UEFI PCs.  --directory pins grub-mkrescue to the
+# x86_64-efi platform tree, so no BIOS El Torito image is emitted.
+EFI_ISO      := $(TARGET)-efi.iso
+EFI_ISO_DIR  := iso-efi
+EFI_GRUB_PREREQ := $(if $(GRUB_EFI_DIR),$(GRUB_EFI_DIR)/kernel.img,)
 
 GRUB_PC_VER = 2.12-1ubuntu7.3
 GRUB_PC_DEB = tools/grub/grub-pc-bin_$(GRUB_PC_VER)_amd64.deb
@@ -347,10 +356,26 @@ $(TARGET).iso: $(TARGET) $(INITRAMFS) $(GRUB_PLAT_DIR)/boot.img iso/boot/grub/gr
 
 iso: $(TARGET).iso
 
+# UEFI-only image for a real PC.  Output: pexpert/x86_64/xkern-efi.iso
+efi-iso: $(EFI_ISO)
+
+$(EFI_ISO): $(TARGET) $(INITRAMFS) iso/boot/grub/grub.cfg $(EFI_GRUB_PREREQ)
+	$(Q)echo "ISO     $@ (grub-mkrescue, UEFI-only, initramfs module)"
+	$(Q)if [ -z "$(GRUB_EFI_DIR)" ]; then \
+		echo "GRUB x86_64-efi platform not found; install grub-efi-amd64-bin"; \
+		exit 1; \
+	fi
+	$(Q)mkdir -p $(EFI_ISO_DIR)/boot/grub/fonts
+	$(Q)cp $(TARGET) $(EFI_ISO_DIR)/boot/kernel
+	$(Q)cp $(INITRAMFS) $(EFI_ISO_DIR)/boot/init.cpio
+	$(Q)cp iso/boot/grub/grub.cfg $(EFI_ISO_DIR)/boot/grub/grub.cfg
+	$(Q)cp /usr/share/grub/unicode.pf2 $(EFI_ISO_DIR)/boot/grub/fonts/unicode.pf2
+	$(Q)grub-mkrescue --directory=$(GRUB_EFI_DIR) -o $@ $(EFI_ISO_DIR)
+
 run-efi: $(TARGET).iso
 	$(Q)echo "QEMU    $< (UEFI/OVMF, GRUB GOP handoff)"
 	$(Q)qemu-system-x86_64 -bios /usr/share/edk2/x64/OVMF.4m.fd \
-		-cdrom $< -nographic -no-reboot
+		-cdrom $< -no-reboot
 
 # ncurses configuration editor: kernel.config + sysrc/initrd options.
 kmenuconfig menuconfig:
@@ -387,9 +412,9 @@ install-headers:
 
 clean:
 	$(Q)echo "CLEAN"
-	$(Q)rm -f $(OBJS) $(DEPFILES) $(TARGET) $(INITRAMFS) $(PAYLOAD_S)
+	$(Q)rm -f $(OBJS) $(DEPFILES) $(TARGET) $(INITRAMFS) $(PAYLOAD_S) $(TARGET).iso $(EFI_ISO) iso_efi
 	$(Q)rm -f osfmk/x86_64/trampoline.bin
-	$(Q)rm -rf init initrd_stage test/initrd build
+	$(Q)rm -rf init initrd_stage test/initrd build $(EFI_ISO_DIR)
 	$(Q)rm osfmk/kern/version.c
 
 run: $(TARGET).iso
@@ -405,7 +430,8 @@ help:
 	@echo "all - does all"
 	@echo "clean - cleans build files"
 	@echo "run - runs the kernel with 4 threads"
-	@echo "iso - generates iso"
+	@echo "iso - generates hybrid BIOS+UEFI iso"
+	@echo "efi-iso - generates UEFI-only iso (pexpert/x86_64/xkern-efi.iso)"
 	@echo "gen_ver - generates version.c"
 	@echo "install-headers - installs header files to /usr/include/xkern/"
 
@@ -413,4 +439,4 @@ flash-sdb: $(TARGET).iso
 	$(Q)echo "FLASH   $< to /dev/sdb (USB drive)"
 	$(Q)sudo dd if=$(TARGET).iso of=/dev/sdb bs=4M status=progress conv=fsync
 
-.PHONY: all clean run qemu run-initrd usb-run usb-run-xhci usb-run-all xkutil iso test-initrd payload gen_ver install-headers help flash-sdb
+.PHONY: all clean run qemu run-initrd usb-run usb-run-xhci usb-run-all xkutil iso efi-iso test-initrd payload gen_ver install-headers help flash-sdb

@@ -4,8 +4,7 @@
 #include "pic.h" //rewritten by me in february of 2026 (26.2.2)
 #include "klog.h"
 #include "IOUSBFamily/hid/usbhid.h"
-#include "gpukit/lv_console.h"
-#include "gpukit/lv_app_console.h"
+#include "IOGraphicsFamily/nconsole.h"
 #include "IONetFamily/ionet.h"
 #include "tsc.h"
 
@@ -75,8 +74,7 @@ void pit_deferred_work(void) {
     usb_check_event();
     ionet_poll();
 
-    if (lv_console_active())
-        lv_console_pump();
-    if (lv_app_console_active())
-        lv_app_console_pump();
+    /* Native console rendering and keyboard scroll requests are applied here
+     * in task context; IRQ1 only latches state. */
+    nconsole_pump();
 }
