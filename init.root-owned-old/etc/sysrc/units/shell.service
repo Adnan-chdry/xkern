@@ -1,0 +1,9 @@
+[Unit]
+Description=XC shell application
+Target=multi-user
+After=getty.service
+ConditionPerm=CON_GET_KEYBOARD
+Perm=CON_RUN_APP
+OnFailure=rescue.service
+Type=app
+ExecStart=app /Applications/shell.app

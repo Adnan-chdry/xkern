@@ -44,17 +44,7 @@ static u32 xhci_portsc_neutral(u32 portsc)
     return portsc & (ro | rw);
 }
 
-/*
- * Freeze-proof progress marker for real boards without a serial port:
- * short numbered lines that survive on screen.  When the machine
- * wedges, the last visible "step N" names the COMPLETED operation -
- * whatever code follows it is the killer.  Steps:
- *   1 probed        2 pm walk start   3 pm cap found    4 D0 written
- *   5 post-msleep   7 intel matched   8 XUSB2PR ok      9 PSSEN ok
- *  10 BAR ok       11 cmd read       12 mem decode     13 mmio mapped
- *  14 caps read    15 caps valid     16 bus master     17 handoff done
- *  18 switchover done (post-handoff) 19 ports powered 20 rings done
- */
+
 static void xhci_step(int n)
 {
     klog("XHCI", "step %d", n);
@@ -67,15 +57,7 @@ static void xhci_set_64(volatile u32 *low, volatile u32 *high, dma_addr_t a)
     *high = (u32)(a >> 32);
 }
 
-/* ------------------------------------------------------------------ *
- * Interrupt-driven completion (opt-in, see USB_USE_INTERRUPTS).
- *
- * With interrupts enabled the event ring is drained by the hard IRQ
- * handler instead of by the polling loop in xhci_event_wait().  The
- * waiter still observes completion via the ring state, but the DMA
- * event processing now happens on the controller's interrupt, which is
- * what lets the CPU sleep instead of spinning.
- * ------------------------------------------------------------------ */
+
 #ifdef USB_USE_INTERRUPTS
 static int g_xhci_intr_en;
 static struct usb_xhci_s *g_xhci;
@@ -281,6 +263,8 @@ static void pci_dump_serial_bus(void)
 // training; QEMU reports CCS instantly.
 #define XHCI_TIME_POSTPOWER 600
 #define XHCI_PAGE_SIZE      4096
+#define XHCI_MAX_PORTS      128
+#define XHCI_PORT_SETTLE_ATTEMPTS 60   /* 60 x 10ms = XHCI_TIME_POSTPOWER */
 
 // A transfer/event ring pointer -> owning ring struct (ring is 256 aligned).
 #define XHCI_RING(_trb) \
@@ -305,14 +289,12 @@ static const int speed_to_xhci[] = {
 static int wait_bit(volatile u32 *reg, u32 mask, int value, u32 timeout)
 {
     u32 end = usb_now_ms() + timeout;
-    u32 max_polls = timeout * 1000u;
     u32 polls = 0;
 
     while ((*reg & mask) != (u32)value) {
-        polls++;
-        if (polls >= max_polls
-            || ((polls & 0x3ffu) == 0
-                && (s32)(usb_now_ms() - end) >= 0)) {
+        /* Poll cap is only a backstop: timeout is in milliseconds, so a
+         * pause-loop count could never approximate it on real hardware. */
+        if ((s32)(usb_now_ms() - end) >= 0 || ++polls > 0x0FFFFFFFu) {
             klog("XHCI", "register timeout (mask 0x%x want %d got %08x polls=%u)",
                  mask, value, *reg, polls);
             return -1;
@@ -325,11 +307,23 @@ static int wait_bit(volatile u32 *reg, u32 mask, int value, u32 timeout)
 /****************************************************************
  * Root hub
  ****************************************************************/
+static int xhci_port_connected(u32 portsc)
+{
+    u32 speed;
+
+    /* An unimplemented or broken port register often reads all-ones.
+     * CCS would then be set and the port would look like a live device,
+     * causing an Enable Slot that never completes. */
+    if (!(portsc & XHCI_PORTSC_CCS) || portsc == 0xffffffff)
+        return 0;
+    speed = xhci_get_field(portsc, XHCI_PORTSC_SPEED);
+    return speed >= 1 && speed <= 4;
+}
+
 static int xhci_hub_detect(struct usbhub_s *hub, u32 port)
 {
     struct usb_xhci_s *xhci = container_of(hub->cntl, struct usb_xhci_s, usb);
-    u32 portsc = xhci->pr[port].portsc;
-    return (portsc & XHCI_PORTSC_CCS) ? 1 : 0;
+    return xhci_port_connected(xhci->pr[port].portsc);
 }
 
 // Reset device on port
@@ -337,8 +331,8 @@ static int xhci_hub_reset(struct usbhub_s *hub, u32 port)
 {
     struct usb_xhci_s *xhci = container_of(hub->cntl, struct usb_xhci_s, usb);
     u32 portsc = xhci->pr[port].portsc;
-    if (!(portsc & XHCI_PORTSC_CCS))
-        // Device no longer connected?!
+    if (!xhci_port_connected(portsc))
+        // Device no longer connected (or port register is unusable)?!
         return -1;
 
     switch (xhci_get_field(portsc, XHCI_PORTSC_PLS)) {
@@ -409,25 +403,66 @@ static void xhci_dump_ports(struct usb_xhci_s *xhci)
 static int xhci_check_ports(struct usb_xhci_s *xhci)
 {
     klog("XHCI", "scanning %d ports", xhci->ports);
-    // Wait for port power to stabilize and links to settle.  Exit early
-    // as soon as any port reports a device.
-    u32 end = usb_now_ms() + XHCI_TIME_POSTPOWER;
-    for (;;) {
-        int found = 0;
-        for (u32 i = 0; i < xhci->ports; i++)
-            if (xhci->pr[i].portsc & XHCI_PORTSC_CCS)
+
+    /* Wait for port power to stabilize and links to settle.  Use a fixed
+     * iteration count rather than a TSC deadline: if calibration or the
+     * TSC is broken on real firmware, the time-based loop never exited
+     * and the boot stopped right here with "scanning N ports". */
+    int found = 0;
+    u32 attempt = 0;
+    for (; attempt < XHCI_PORT_SETTLE_ATTEMPTS; attempt++) {
+        found = 0;
+        if ((attempt & 7) == 0)
+            klog("XHCI", "port settle attempt %u of %u",
+                 attempt, XHCI_PORT_SETTLE_ATTEMPTS);
+        for (u32 i = 0; i < xhci->ports; i++) {
+            u32 portsc;
+
+            /* First pass logs each MMIO read so a controller that hangs
+             * on one port register is identifiable from the serial log. */
+            if (attempt == 0)
+                klog("XHCI", "settle: reading port %u", i + 1);
+            portsc = xhci->pr[i].portsc;
+            if (attempt == 0)
+                klog("XHCI", "settle: port %u PORTSC=%08x%s", i + 1,
+                     portsc, xhci_port_connected(portsc) ? " connected" : "");
+            if (xhci_port_connected(portsc))
                 found++;
-        if (found || usb_now_ms() >= end)
+        }
+        if (found)
             break;
         usb_msleep(10);
     }
+    klog("XHCI", "port settle done: attempt=%u found=%d", attempt, found);
+
+    /* Enumeration gives each port a 200ms attach window.  On a 17-port
+     * controller that means 3.4 seconds of empty-port polling, which on
+     * real hardware looks like a stall.  Only hand usb_enumerate() the
+     * ports that actually reported a connection. */
+    u32 connected[XHCI_MAX_PORTS];
+    u32 connected_count = 0;
+    for (u32 i = 0; i < xhci->ports && connected_count < XHCI_MAX_PORTS; i++) {
+        u32 portsc = xhci->pr[i].portsc;
+        if (!xhci_port_connected(portsc))
+            continue;
+        connected[connected_count++] = i;
+        klog("XHCI", "port %u connected: speed-id=%u link-state=%u%s",
+             i + 1, xhci_get_field(portsc, XHCI_PORTSC_SPEED),
+             xhci_get_field(portsc, XHCI_PORTSC_PLS),
+             (portsc & XHCI_PORTSC_PED) ? " enabled" : "");
+    }
+    klog("XHCI", "step 195: %u of %u ports connected", connected_count,
+         xhci->ports);
 
     struct usbhub_s hub;
     klibc.memset(&hub, 0, sizeof(hub));
     hub.cntl = &xhci->usb;
     hub.portcount = xhci->ports;
+    hub.portlist = connected;
+    hub.portlist_count = connected_count;
     hub.op = &xhci_hub_ops;
     usb_enumerate(&hub);
+    klog("XHCI", "step 196: enumeration complete, devices=%u", hub.devcount);
 
     if (!hub.devcount) {
         klog("XHCI", "no devices - dumping raw port state:");
@@ -713,7 +748,17 @@ static int configure_xhci(struct usb_xhci_s *xhci)
 
     klog("XHCI", "controller reset, programming rings");
 
+    /* MaxSlotsEn is reset to 0 by HCRST.  Without it the controller
+     * rejects Enable Slot and enumeration stalls after the rings are
+     * programmed. */
     xhci->op->config = xhci->slots;
+    if ((xhci->op->config & 0xff) != xhci->slots) {
+        klog("XHCI", "MaxSlotsEn write failed (got %u want %u)",
+             xhci->op->config & 0xff, xhci->slots);
+        return -1;
+    }
+    klog("XHCI", "MaxSlotsEn=%u", xhci->slots);
+
     xhci_set_64(&xhci->op->dcbaap_low, &xhci->op->dcbaap_high,
                 usb_dma_to_bus(xhci->devs));
     xhci_set_64(&xhci->op->crcr_low, &xhci->op->crcr_high,
@@ -763,6 +808,7 @@ static int configure_xhci(struct usb_xhci_s *xhci)
                     usb_dma_to_bus(spba));
     }
     usb_dma_flush(xhci->devs, sizeof(*xhci->devs) * (xhci->slots + 1));
+    xhci_step(192);
 
     klog("XHCI", "starting controller");
     reg = xhci->op->usbcmd;
@@ -774,6 +820,7 @@ static int configure_xhci(struct usb_xhci_s *xhci)
     }
     klog("XHCI", "controller running, %d ports %d slots",
          xhci->ports, xhci->slots);
+    xhci_step(193);
 
     // Find devices
     int count = xhci_check_ports(xhci);
@@ -781,6 +828,7 @@ static int configure_xhci(struct usb_xhci_s *xhci)
         klog("XHCI", "controller running, no USB devices enumerated");
     else
         klog("XHCI", "enumeration done, devices=%d", count);
+    xhci_step(194);
     return 0;
   }
 
@@ -989,7 +1037,9 @@ static void xhci_process_events(struct usb_xhci_s *xhci)
 {
     struct xhci_ring *evts = xhci->evts;
 
-    for (;;) {
+    /* Bound the drain: a port-status-change storm must not spin here
+     * forever.  Callers can invoke us again on the next poll. */
+    for (u32 drained = 0; drained < XHCI_RING_ITEMS; drained++) {
         /* check for event */
         u32 nidx = evts->nidx;
         u32 cs = evts->cs;
@@ -1043,6 +1093,10 @@ static void xhci_process_events(struct usb_xhci_s *xhci)
         dma_addr_t erdp = usb_dma_to_bus(evts->ring + nidx) | XHCI_IR_EHB;
         xhci_set_64(&xhci->ir->erdp_low, &xhci->ir->erdp_high, erdp);
     }
+
+    /* RW1C: drop a pending event-interrupt after draining.  Leaving IP
+     * set keeps the PCI line asserted on real controllers. */
+    xhci->ir->iman |= XHCI_IMAN_IP;
 }
 
 // Check if a ring has any pending TRBs
@@ -1059,6 +1113,7 @@ static int xhci_event_wait(struct usb_xhci_s *xhci,
                            u32 timeout)
 {
     u32 end = usb_now_ms() + timeout;
+    u32 polls = 0;
 
     for (;;) {
         xhci_process_events(xhci);
@@ -1066,8 +1121,9 @@ static int xhci_event_wait(struct usb_xhci_s *xhci,
             u32 status = ring->evt.status;
             return (status >> 24) & 0xff;
         }
-        if (usb_now_ms() >= end) {
-            klog("XHCI", "event wait timeout");
+        if (usb_now_ms() >= end || ++polls > 0x0FFFFFFFu) {
+            klog("XHCI", "event wait timeout (timeout=%u polls=%u)",
+                 timeout, polls);
             return -1;
         }
         usb_msleep(1);

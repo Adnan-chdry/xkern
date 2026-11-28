@@ -13,6 +13,7 @@ void xvm_io_out_int(s32 v);
 
 int  xvm_io_in_int(const char *prompt);
 int  xvm_io_in_line(const char *prompt, char *buf, u32 cap);
+int  xvm_io_in_pass(const char *prompt, char *buf, u32 cap);
 
 /* Command-line tokenizer used by std.arg/std.argc/std.tail. */
 int  xvm_io_token_at(const char *line, u32 index, char *out, u32 cap);

@@ -1,0 +1,5 @@
+[Unit]
+Description=Rescue target for failed services
+Target=rescue
+Type=oneshot
+ExecStart=echo [sysrc] entering rescue target

@@ -13,7 +13,7 @@ int atkbd_is_key_pressed(u8 scancode);
 u8 atkbd_get_char(u8 scancode);
 int atkbd_getchar(void);
 int atkbd_pollchar(void);
-void kbd_push(char c);
+int  kbd_push(char c); /* 1 when queued, 0 for a duplicate keystroke */
 
 void irq1_handler(void);
 

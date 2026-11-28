@@ -48,7 +48,7 @@ void serial_print(const char *str)
         serial_putchar(*str++);
 }
 
-int serial_getchar(void)
+int serial_getchar()
 {
     if (!(inb(COM1 + 5) & 0x01))
         return -1;

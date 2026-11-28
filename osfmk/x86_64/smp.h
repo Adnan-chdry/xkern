@@ -67,6 +67,7 @@ struct cpu {
 };
 
 /* ---- LAPIC ---- */
+extern volatile u64 g_lapic_eoi_addr;   /* 0 until the APIC page is mapped */
 void    lapic_init(void);
 void    lapic_enable(void);
 void    lapic_eoi(void);
@@ -76,7 +77,8 @@ u8      lapic_get_id(void);
 void    lapic_send_ipi(u32 dest, u32 vector, u32 delivery, u32 shorthand);
 
 /* ---- I/O APIC ---- */
-void    ioapic_init(void);
+void    ioapic_init(u8 dest_apic_id);
+void    ioapic_enable_irq(u8 irq);   /* ISA IRQ -> GSI, vector 0x20+irq */
 u32     ioapic_read(u32 reg);
 void    ioapic_write(u32 reg, u32 val);
 void    ioapic_set_redirect(u8 vector, u8 dest_apic_id, int masked);

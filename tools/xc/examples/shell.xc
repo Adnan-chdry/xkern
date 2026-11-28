@@ -24,7 +24,7 @@ func main() {
     std.out("type help for commands")
 
     while (1) {
-        line = std.ins("shell> ")
+        line = std.ins("[user]~ ")
         n = std.argc(line)
 
         if (n > 0) {

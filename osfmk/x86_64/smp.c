@@ -165,6 +165,16 @@ void smp_init(void)
 
     enumerate_cpus();
 
+    /* The IRQ stubs ack through lapic_eoi() on every interrupt.  Map and
+     * enable the LAPIC even for UP/no-MADT boots; otherwise those EOI
+     * writes hit an unmapped page and fault in interrupt context. */
+    lapic_init();
+
+    /* Own the I/O APIC before any device IRQ is unmasked.  This must not be
+     * inside the SMP-only branch: IRQ0 can be routed through the I/O APIC
+     * even on a single-CPU machine. */
+    ioapic_init(bsp_cpu ? bsp_cpu->apic_id : 0);
+
     if (cpu_count == 0) {
         klog("smp", "no CPUs found in MADT");
         return;
@@ -175,8 +185,6 @@ void smp_init(void)
         bsp_cpu->online = 1;
         return;
     }
-
-    lapic_init();
 
     pmm_reserve(TRAMP_PHYS_CODE, PAGE_SIZE);
     pmm_reserve(TRAMP_PHYS_DATA, PAGE_SIZE);
@@ -218,8 +226,6 @@ void smp_init(void)
         }
         start_ap(c);
     }
-
-    ioapic_init();
 
     u32 online = 0;
     for (u32 i = 0; i < cpu_count; i++)

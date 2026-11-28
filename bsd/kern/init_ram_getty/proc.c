@@ -14,6 +14,9 @@ static u8 g_task_stacks[PROC_MAX_TASKS][TASK_STACK_SIZE]
     __attribute__((aligned(16)));
 static int g_task_count;
 
+/* Assembly IRQ0 reads this byte directly; it must be global and one byte. */
+volatile u8 g_sched_running;
+
 struct task *g_cur_task;
 
 /* Saved register frame of the in-flight syscall (see isr.asm and the
@@ -46,6 +49,13 @@ void sched_tick(void)
 
     if (g_cur_task->state != TASK_RUNNING)
         panic("sched: no runnable task");
+}
+
+/* IRQ0 calls sched_switch() on every tick.  Before sched_boot() there is no
+ * valid current task and sched_tick() would panic from interrupt context. */
+int sched_can_switch(void)
+{
+    return g_sched_running;
 }
 
 struct task *task_alloc(const char *name, void *arg)
@@ -168,8 +178,9 @@ void task_exit(u32 status)
         if (p && p->state == TASK_WAITING)
             p->state = TASK_RUNNING;
     }
+    /* No timer IRQ to wake a halted task; yield cooperatively instead. */
     for (;;)
-        asm volatile ("sti;hlt");
+        sched_switch();
 }
 
 u32 task_vfork(void)
@@ -393,5 +404,6 @@ void sched_boot(struct task *idle)
     if (!idle || g_task_count <= 0)
         panic("sched: no task to boot");
     g_cur_task = idle;
+    g_sched_running = 1;
     sched_start();
 }

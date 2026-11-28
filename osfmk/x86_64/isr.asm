@@ -111,29 +111,86 @@ global exc31_handler
 
 extern atkbd_handler_irq1
 extern atmouse_handler_irq12
-extern pit_handler_irq0
 extern sched_tick
 extern g_cur_task
+extern g_pit_ticks
+extern g_lapic_eoi_addr
+extern g_sched_running
 extern syscall_dispatch
 extern g_syscall_frame
 extern exc_page_fault
 extern kernel_irq_dispatch
 
-; --- timer: tick handler + scheduler hook -----------------------------------
+; ---------------------------------------------------------------------------
+; LAPIC EOI without calling C from a hard-IRQ stub.
+;
+; g_lapic_eoi_addr stays 0 until lapic_init() has mapped the APIC page (the
+; loader unmasks IRQ0 before that).  The APIC base is always below 4 GiB and
+; GRUB's boot page tables identity-map it, so early xAPIC EOI is safe there.
+; If firmware left x2APIC enabled, MMIO is invalid but the EOI MSR works;
+; skipping EOI in that case leaves vector 0x20 in-service forever and every
+; later tick is blocked -- exactly the "stuck at IRQ0 unmasked" symptom.
+; Clobbers rax, rcx, rdx and r8 (all saved by PUSHALL before this is used).
+; ---------------------------------------------------------------------------
+%macro LAPIC_EOI 0
+    mov rax, [rel g_lapic_eoi_addr]
+    test rax, rax
+    jnz %%mmio
+
+    mov ecx, 0x1B                   ; IA32_APIC_BASE
+    rdmsr                           ; eax=low, edx=high
+    test eax, 0x400                 ; x2APIC enable bit
+    jnz %%x2apic
+
+    ; Early xAPIC: derive the base from IA32_APIC_BASE and use the identity
+    ; map.  Never assume the fixed 0xFEE00000 address on real firmware.
+    mov r8d, eax
+    and r8d, 0xFFFFF000
+    mov eax, edx
+    and eax, 0xF                    ; APIC base bits 35:32
+    shl rax, 32
+    or  rax, r8
+    add rax, 0xB0                   ; LAPIC_EOI
+    jmp %%write
+
+%%x2apic:
+    xor edx, edx
+    xor eax, eax
+    mov ecx, 0x83F                  ; x2APIC EOI
+    wrmsr
+    jmp %%done
+
+%%mmio:
+%%write:
+    mov dword [rax], 0
+%%done:
+%endmacro
+
 
 irq0_handler:
     PUSHALL
-    call pit_handler_irq0
+
+    ; No C calls at all before the scheduler is live: the first tick can
+    ; arrive while the loader is still setting up, and a fault here looks
+    ; exactly like a hang right after "IRQ0 unmasked".
+    inc dword [rel g_pit_ticks]     ; tick count, same variable C reads
+
+    ; 8259A master EOI (IRQ0 has no slave).
+    mov al, 0x20
+    out 0x20, al
+
+    LAPIC_EOI
+
+    ; sched_tick() panics before sched_boot().  Read the flag directly;
+    ; g_cur_task is still NULL in the loader and early kernel.
+    cmp byte [rel g_sched_running], 0
+    je .skip_sched
     mov rax, [rel g_cur_task]
     test rax, rax
     jz .skip_sched
     call sched_switch
 .skip_sched:
 irq0_resume:
-    mov eax, 0xFEE000B0
-    mov dword [rax], 0             ; LAPIC EOI
-    mov al, 0x20
-    out 0x20, al
     POPALL
     iretq
 
@@ -141,13 +198,6 @@ sched_task_start:
     POPALL
     iretq
 
-; --- scheduler context switch ------------------------------------------------
-; struct task layout contract (see init_ram_getty.h):
-;   +0  sp   (kernel stack pointer)      - first member
-;   +8  cr3                              - second member
-;
-; Suspend: pushes callee-saved registers, stores RSP into t->sp.
-; Resume:  loads new RSP, pops the same registers, rets into the stub.
 
 sched_switch:
     mov r10, [rel g_cur_task]
@@ -174,6 +224,9 @@ sched_switch:
     pop r12
     pop rbp
     pop rbx
+    ; Tasks are resumed with `ret`, not iretq, so RFLAGS is not restored.
+    ; Keep interrupts on for keyboard/USB while there is no timer IRQ.
+    sti
     ret
 .switch_same:
     add rsp, 48                    ; discard our six pushes
@@ -217,8 +270,7 @@ syscall_handler:
 irq1_handler:
     PUSHALL
     call atkbd_handler_irq1
-    mov eax, 0xFEE000B0
-    mov dword [rax], 0             ; LAPIC EOI
+    LAPIC_EOI
     mov al, 0x20
     out 0x20, al
     POPALL
@@ -227,8 +279,7 @@ irq1_handler:
 irq12_handler:
     PUSHALL
     call atmouse_handler_irq12
-    mov eax, 0xFEE000B0
-    mov dword [rax], 0             ; LAPIC EOI
+    LAPIC_EOI
     mov al, 0x20
     out 0x20, al
     out 0xA0, al
@@ -238,8 +289,7 @@ irq12_handler:
 %macro DEF_IRQ 1
 irq_default_%1:
     PUSHALL
-    mov eax, 0xFEE000B0
-    mov dword [rax], 0             ; LAPIC EOI
+    LAPIC_EOI
     mov al, 0x20
     out 0x20, al
     %if %1 >= 8

@@ -89,5 +89,5 @@ void sysrc_task_main(void)
     console_log("sysrc handoff complete");
     task_exit(CON_GRANT);
     for (;;)
-        asm volatile ("sti; hlt"); /* unreachable */
+        sched_switch(); /* unreachable; no timer IRQ to wake a halted task */
 }

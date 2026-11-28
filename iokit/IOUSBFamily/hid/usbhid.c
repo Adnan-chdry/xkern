@@ -9,6 +9,7 @@
 #include "klog.h"
 #include <stddef.h>
 #include "klibc.h"
+#include "loginct.h"
 #include "../../../bsd/devfs/devfs.h"
 
 #define KEYREPEATWAITMS 500
@@ -321,12 +322,15 @@ static void parse_keyboard_report(struct pipe_node *node, u8 *report)
             continue;
         if (modifiers & 0x22)
             c -= ('a' - 'A');
-        if (c == '\b')
-            vga_backspace();
-        else
-            vga_putchar(c);
-        kbd_push(c);
+        if (!kbd_push(c))
+            continue;
         usbhid_kbd_push_char(c);
+        if (loginct_echo_enabled()) {
+            if (c == '\b')
+                vga_backspace();
+            else
+                vga_putchar(c);
+        }
     }
     klibc.memcpy(node->prev_report, report, HID_KBD_REPORT_SIZE);
 }
@@ -395,11 +399,12 @@ int usb_mouse_sample(int *dx, int *dy, u8 *buttons)
 
 int usb_getchar(void)
 {
-    usb_check_event();
+    /* Callers (getchar(), pit_deferred_work()) already poll the USB bus;
+     * polling again here re-reads the same report and duplicates keys. */
     if (!usb_kbd_available())
         atkbd_poll();
     int c = atkbd_getchar();
     if (c >= 0)
-        return 0;
+        return c;
     return serial_getchar();
 }

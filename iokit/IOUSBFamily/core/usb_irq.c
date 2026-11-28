@@ -9,10 +9,7 @@
 #include "usb_irq.h"
 #include "io.h"
 #include "klog.h"
-
-#ifndef LAPIC_EOI_REG
-#define LAPIC_EOI_REG 0xFEE000B0ULL
-#endif
+#include "smp.h"
 
 #define USB_IRQ_MAX 16
 
@@ -43,8 +40,8 @@ void kernel_irq_dispatch(u8 vector)
     if (irq < USB_IRQ_MAX && g_irq[irq].used)
         g_irq[irq].fn(g_irq[irq].arg);
 
-    /* Ack: LAPIC EOI then cascade PIC EOI (matches irq0/irq1 stubs). */
-    *(volatile u32 *)LAPIC_EOI_REG = 0;
+    /* Ack: LAPIC EOI (no-op until mapped) then cascade PIC EOI. */
+    lapic_eoi();
     if (irq >= 8)
         outb(0xA0, 0x20);
     outb(0x20, 0x20);

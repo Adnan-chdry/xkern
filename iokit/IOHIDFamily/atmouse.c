@@ -234,4 +234,5 @@ fail:
 void atmouse_register_irq(void)
 {
     idt_set_gate(0x2C, (u64)irq12_handler, 0x08, 0x8E);
+    pic_enable_irq(12);
 }

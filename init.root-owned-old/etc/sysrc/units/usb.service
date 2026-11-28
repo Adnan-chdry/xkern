@@ -1,0 +1,8 @@
+[Unit]
+Description=USB host controllers and devices
+Target=basic
+Wants=pci.service
+ConditionHardware=usb
+OnFailure=rescue.service
+Type=oneshot
+ExecStart=true

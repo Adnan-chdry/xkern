@@ -313,17 +313,39 @@ void usb_free(void *ptr)
 /****************************************************************
  * Time helpers (TSC based, work with interrupts disabled)
  ****************************************************************/
+/* If PIT-based TSC calibration failed, tsc_ms() would return 0 forever and
+ * every USB timeout loop would spin forever.  Fall back to a nominal 3 GHz
+ * TSC so time always advances on real hardware. */
+static u64 usb_tsc_hz(void)
+{
+    u64 mhz = tsc_mhz();
+
+    return mhz ? mhz * 1000000ull : 3000000000ull;
+}
+
 u32 usb_now_ms(void)
 {
-    return (u32)tsc_ms();
+    return (u32)(tsc_rdtsc() / (usb_tsc_hz() / 1000));
 }
 
 void usb_msleep(int ms)
 {
-   /*  u32 end = usb_now_ms() + ms;
-    while ((s32)(usb_now_ms() - end) < 0)
+    u64 start, hz, cycles, guard;
+
+    if (ms <= 0)
+        return;
+
+    /* The old 200k-pauses-per-ms guard expired long before the TSC
+     * deadline on multi-GHz CPUs, so "200 ms" windows were really only a
+     * few milliseconds.  Keep a guard (in case the TSC stalls) but make
+     * it large enough that a normal pause loop reaches the TSC deadline
+     * first. */
+    hz = usb_tsc_hz();
+    cycles = hz * (u64)ms / 1000;
+    guard = (u64)ms * 2000000ull + 1000ull;
+    start = tsc_rdtsc();
+    while (guard-- && tsc_rdtsc() - start < cycles)
         asm volatile ("pause");
-        */
 }
 
 /****************************************************************
@@ -868,22 +890,27 @@ resetfail:
  ****************************************************************/
 void usb_enumerate(struct usbhub_s *hub)
 {
-    u32 portcount = hub->portcount;
-    hub->threads = portcount;
+    /* A root hub may expose dozens of logical ports.  Callers that have
+     * already determined which ports are occupied can supply an explicit
+     * list so empty ports do not each consume an attach window. */
+    u32 count = hub->portlist ? hub->portlist_count : hub->portcount;
+    hub->threads = count;
 
-    for (u32 i = 0; i < portcount; i++) {
+    for (u32 i = 0; i < count; i++) {
+        u32 port = hub->portlist ? hub->portlist[i] : i;
+
         /* Port setup runs synchronously, so each port needs its own
          * attach-detection window. */
         hub->detectend = usb_now_ms() + usb_time_sigatt;
         struct usbdevice_s *usbdev = usb_alloc(sizeof(*usbdev));
         if (!usbdev) {
-            klog("USB", "port %d: no memory for device state", i + 1);
+            klog("USB", "port %d: no memory for device state", port + 1);
             hub->threads--;
             continue;
         }
         klibc.memset(usbdev, 0, sizeof(*usbdev));
         usbdev->hub = hub;
-        usbdev->port = i;
+        usbdev->port = port;
         usb_hub_port_setup(usbdev);
     }
 }

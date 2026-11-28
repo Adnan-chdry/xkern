@@ -47,6 +47,7 @@ for dir in \
     usr/share \
     var \
     var/log \
+    etc/loginct \
     dev \
     proc \
     tmp \
@@ -63,6 +64,7 @@ cp "$SYSRC/units.list" "$STAGE/etc/sysrc/units/"
 cp "$SYSRC"/config/*.conf "$STAGE/etc/sysrc/"
 cp "$SYSRC/config/plugins.list" "$STAGE/etc/sysrc/"
 cp "$SYSRC/osperm.table" "$STAGE/etc/sysrc/osperm.table"
+cp "$SYSRC/loginct/users.conf" "$STAGE/etc/loginct/users.conf"
 
 cat > "$STAGE/etc/config.conf" <<'EOF'
 header=/etc/osi.txt
@@ -99,9 +101,9 @@ done
 
 # /init is resumed by sysrc once the service graph is complete.
 cat > "$STAGE/init" <<'EOF'
-echo [init] sysrc service graph is active
-echo [init] starting shell as pid 2 on console 2
-app /Applications/shell.app
+echo sysrc service graph is active
+echo starting login control as pid 2 on console 2
+app /Applications/loginct.app
 exit
 EOF
 chmod 0755 "$STAGE/init"

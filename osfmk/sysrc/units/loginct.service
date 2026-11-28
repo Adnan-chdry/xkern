@@ -1,0 +1,13 @@
+[Unit]
+Description=Login control: validate the credential database and keyboard access
+Target=multi-user
+After=console.service init-app.service
+ConditionFile=/etc/loginct/users.conf
+ConditionPerm=CON_GET_KEYBOARD
+Perm=CON_RUN_APP
+Type=oneshot
+ExecStart=echo [sysrc] loginct ready
+OnFailure=rescue.service
+
+# The interactive /Applications/loginct.app is started by /init on console 2
+# after this graph completes; running it here would land on the log console.

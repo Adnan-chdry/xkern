@@ -13,6 +13,7 @@ osfmk/sysrc/
   units/*.service       one unit per kernel task
   units.list            unit index copied into /etc/sysrc/units
   config/               system.conf, plugins.list, permissions.conf
+  loginct/users.conf    login credentials staged at /etc/loginct/users.conf
   initrd.apps           XC bundles staged into the initramfs
   osperm.table          permission codes shared with main.c
   sysmain.c             sysrc_task_main(), lifecycle
@@ -60,6 +61,19 @@ choices also apply to plain `make iso`.
 
 `Requires` is mandatory; `Wants` and `After` are ordering hints. Cycles are
 detected and reported through the `recovery` plugin.
+
+## Login control
+
+`loginct.service` gates the login path at boot: it requires
+`/etc/loginct/users.conf` and keyboard/app permissions. The interactive
+`/Applications/loginct.app` is started by `/init` on console 2 (where
+keyboard input works), not by the unit, which would run on the log console.
+
+The credential file is one `username=password` pair per line. It is plaintext
+in the initramfs and replaces the hardcoded password previously in
+`shell.xc`. `loginct.app` allows three attempts, records the successful user
+for `std.whoami()`, then spawns `shell.app` with `std.app()`. Password input
+uses `std.inpass()`, which suppresses keyboard echo.
 
 ## Plugins
 

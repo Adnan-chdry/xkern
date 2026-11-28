@@ -271,7 +271,8 @@ $(INITRAMFS): scripts/build_initramfs.sh \
                $(wildcard tools/xc/examples/*.xc) \
                $(wildcard osfmk/sysrc/units/*.service) osfmk/sysrc/units.list \
                osfmk/sysrc/initrd.apps osfmk/sysrc/osperm.table \
-               $(wildcard osfmk/sysrc/config/*)
+               $(wildcard osfmk/sysrc/config/*) \
+               $(wildcard osfmk/sysrc/loginct/*)
 	$(Q)echo "RDISK   $@"
 	$(Q)scripts/build_initramfs.sh
 

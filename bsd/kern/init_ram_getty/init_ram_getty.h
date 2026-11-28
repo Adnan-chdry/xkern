@@ -138,6 +138,8 @@ void sched_start(void);
 void sched_switch(void);
 void sched_boot(struct task *idle);
 void sched_tick(void);
+extern volatile u8 g_sched_running;   /* read directly by assembly IRQ0 */
+int sched_can_switch(void);
 struct task *task_alloc(const char *name, void *arg);
 void task_set_entry(struct task *t, void (*entry)(void), u64 argc, u64 argv);
 struct task *task_create(const char *name, void (*entry)(void), void *arg);

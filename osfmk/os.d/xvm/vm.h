@@ -61,6 +61,9 @@ enum {
 	XOP_WHOAMI,  /* 37 push current user string                         */
 	XOP_TAIL,    /* 38 line handle + index -> remaining tokens          */
 	XOP_APP,     /* 39 spawn an XC app bundle, push child pid or -1      */
+	XOP_INPASS,  /* 40 read a line with keyboard echo off                */
+	XOP_AUTH,    /* 41 user + pass strings -> 1 on match                 */
+	XOP_SETUSER, /* 42 set the session user, push 1                      */
 };
 
 #define XVM_STACK_MAX 4096

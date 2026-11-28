@@ -290,10 +290,10 @@ static void loader_hw_init(void)
 
     idt_init();
     pic_init();
-    pit_register_irq();
-    atkbd_register_irq();
     pit_init(1000);
+    pit_register_irq();
     atkbd_init();
+    atkbd_register_irq();
 
     __asm__ volatile ("sti");
 }

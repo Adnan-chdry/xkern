@@ -320,7 +320,7 @@ void service_dump(void)
     for (i = 0; i < g_service_count; i++) {
         struct sysrc_service *s = &g_services[i];
 
-        klibc.printf("sysrc: %-20s %-10s %s\n", s->name, s->target,
+        klibc.printf("com.sysrc.oarc: [%s] <%s> +%s\n", s->name, s->target,
                      s->state == SVC_ACTIVE ? "active" :
                      s->state == SVC_FAILED ? "failed" :
                      s->state == SVC_SKIPPED ? "skipped" : "inactive");

@@ -120,6 +120,13 @@ struct usbhub_s {
     u32 devcount;
     u32 detectend;
     u32 threads;
+
+    /* Optional explicit port list.  Root hubs may expose many logical
+     * ports (xHCI controllers with 17 are common); walking empty ports
+     * through the full attach window wastes seconds.  When portlist is
+     * NULL, usb_enumerate() walks 0..portcount-1 as before. */
+    u32 *portlist;
+    u32 portlist_count;
 };
 
 struct usbdevice_s {

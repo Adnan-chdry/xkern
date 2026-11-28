@@ -8,8 +8,10 @@
 #include "klog.h"
 #include "klibc.h"
 #include "pit.h"
+#include "tsc.h"
 #include "serial.h"
 #include "boot.h"
+#include "loginct.h"
 #include "gpukit/lv_app_console.h"
 #include <kernel.config>
 
@@ -63,20 +65,35 @@ static const u8 scancode_set1_shift[128] = {
     /* 0x78 */ 0,   0,  0,  0,   0,   0,   0,   0,
 };
 
-void kbd_push(char c)
+/* Both the IRQ handler and the LVGL poller drain port 0x60, and a machine
+ * can have a PS/2 and a USB keyboard at once.  The same physical key can
+ * therefore arrive twice within microseconds; drop exact same-key repeats
+ * inside a 20 ms window (far shorter than any intentional double keypress). */
+int kbd_push(char c)
 {
+    static char last_c;
+    static u64 last_ms;
+    u64 now = tsc_ms();
     u32 next = (g_kbd_head + 1) % KBD_BUF_SIZE;
-    if (next != g_kbd_tail)
-    {
-        g_kbd_buf[g_kbd_head] = c;
-        g_kbd_head = next;
-    }
+
+    if (c && c == last_c && (now - last_ms) < 20)
+        return 0;
+    last_c = c;
+    last_ms = now;
+
+    if (next == g_kbd_tail)
+        return 0;
+    g_kbd_buf[g_kbd_head] = c;
+    g_kbd_head = next;
+    return 1;
 }
 
 /* Keyboard echo belongs to the interactive app console, never the log
  * screen.  Falls back to printf when no framebuffer console is available. */
 static void kbd_echo(char c)
 {
+    if (!loginct_echo_enabled())
+        return;
     if (lv_app_console_active()) {
         lv_app_console_putc(c);
         #if SERIAL_LOGGING==1
@@ -175,6 +192,13 @@ void atkbd_init(void) {
     atkbd_write_data(0x01);
     atkbd_read_ack();
 
+    /* Longest typematic delay (1 s) and slowest repeat (2 Hz): an ordinary
+     * keypress must not auto-repeat into "gg" while it is held. */
+    atkbd_write_data(0xF3);
+    atkbd_read_ack();
+    atkbd_write_data(0x7F);
+    atkbd_read_ack();
+
     atkbd_write_data(0xF4); /* enable scanning */
     atkbd_read_ack();
     atkbd_flush();
@@ -215,14 +239,14 @@ static void atkbd_process_scancode(u8 scancode) {
             {
                 u8 c = g_shift ? g_keymap_shift[make] : g_keymap[make];
                 if (c) {
-                    kbd_echo((char)c);
-                    kbd_push((char)c);
+                    if (kbd_push((char)c))
+                        kbd_echo((char)c);
                 } else if (make == 0x1C) {
-                    kbd_echo('\n');
-                    kbd_push('\n');
+                    if (kbd_push('\n'))
+                        kbd_echo('\n');
                 } else if (make == 0x0E) {
-                    kbd_echo('\b');
-                    kbd_push('\b');
+                    if (kbd_push('\b'))
+                        kbd_echo('\b');
                 }
             }
         }
@@ -230,8 +254,12 @@ static void atkbd_process_scancode(u8 scancode) {
 }
 
 void atkbd_handler(void) {
-    u8 scancode = inb(0x60);
-    atkbd_process_scancode(scancode);
+    /* The LVGL poller may already have drained the port.  Reading 0x60
+     * without data pending returns the previous byte and produces a
+     * duplicate keystroke, so only consume a byte when one is waiting. */
+    if (!(inb(0x64) & 0x01))
+        return;
+    atkbd_process_scancode(inb(0x60));
 }
 
 void atkbd_poll(void) {

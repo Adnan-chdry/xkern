@@ -20,7 +20,7 @@ OPS = {
     "IN": 27, "INS": 28, "STREQ": 29, "TOKEN": 30,
     "ARGCOUNT": 31, "LS": 32, "CAT": 33, "CD": 34,
     "PWD": 35, "UNAME": 36, "WHOAMI": 37, "TAIL": 38,
-    "APP": 39,
+    "APP": 39, "INPASS": 40, "AUTH": 41, "SETUSER": 42,
 }
 
 
@@ -328,15 +328,31 @@ class FunctionCompiler:
             self.emit_s32(0)
             return "int"
 
-        if name in ("std.in", "std.ins"):
+        if name in ("std.in", "std.ins", "std.inpass"):
             if len(args) > 1:
                 raise CompileError(f"{name} takes at most one prompt argument")
             if args:
                 self.require(self.expr(args[0]), "string", f"{name} prompt")
             else:
                 self.push_str("")
-            self.emit("IN" if name == "std.in" else "INS")
+            self.emit({"std.in": "IN", "std.ins": "INS",
+                       "std.inpass": "INPASS"}[name])
             return "int" if name == "std.in" else "string"
+
+        if name == "std.auth":
+            if len(args) != 2:
+                raise CompileError("std.auth expects a user and a password")
+            self.require(self.expr(args[0]), "string", "std.auth user")
+            self.require(self.expr(args[1]), "string", "std.auth password")
+            self.emit("AUTH")
+            return "int"
+
+        if name == "std.setuser":
+            if len(args) != 1:
+                raise CompileError("std.setuser expects one user name")
+            self.require(self.expr(args[0]), "string", "std.setuser user")
+            self.emit("SETUSER")
+            return "int"
 
         if name == "std.streq":
             if len(args) != 2:

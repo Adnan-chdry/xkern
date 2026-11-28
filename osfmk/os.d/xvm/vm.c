@@ -4,6 +4,7 @@
 #include "io.h"
 #include "std.h"
 #include "../compat.h"
+#include "../loginct.h"
 
 #define POP()   (vm->sp > 0 ? vm->stack[--vm->sp] : (vm->halted = 1, 0))
 #define PUSH(x) do { if (vm->sp >= XVM_STACK_MAX) { vm->halted = 1; break; } vm->stack[vm->sp++] = (s32)(x); } while (0)
@@ -320,6 +321,41 @@ s32 xvm_run(struct xvm_vm *vm)
 
 			xvm_io_in_line(prompt ? prompt : "", line, sizeof(line));
 			PUSH(vm_intern(vm, line));
+			break;
+		}
+
+		/* std.inpass(): password line, no keyboard echo. */
+		case XOP_INPASS: {
+			char line[XVM_LINE_MAX];
+			s32 handle = vm->sp ? POP() : -1;
+			const char *prompt = vm_str(vm, c, handle);
+
+			xvm_io_in_pass(prompt ? prompt : "", line, sizeof(line));
+			PUSH(vm_intern(vm, line));
+			break;
+		}
+
+		/* std.auth(): check a user/password pair against loginct users. */
+		case XOP_AUTH: {
+			s32 pass_h = POP(), user_h = POP();
+			const char *user = vm_str(vm, c, user_h);
+			const char *pass = vm_str(vm, c, pass_h);
+
+			PUSH(user && pass && loginct_auth(user, pass));
+			break;
+		}
+
+		/* std.setuser(): record the authenticated session user. */
+		case XOP_SETUSER: {
+			s32 handle = POP();
+			const char *user = vm_str(vm, c, handle);
+
+			if (user && *user) {
+				loginct_set_user(user);
+				PUSH(1);
+			} else {
+				PUSH(0);
+			}
 			break;
 		}
 

@@ -17,6 +17,7 @@
 #include <kernel.config>
 #include <sysrc.h>
 #include "types.h"
+#include "pit.h"
 
 static u8 *g_initrd_addr;
 static u32 g_initrd_size;
@@ -34,8 +35,14 @@ static const char g_default_init[] =
 static void idle_main(void)
 {
     klog("xkern","running on idle");
-    for (;;)
-        asm volatile ("hlt");
+    for (;;) {
+        /* No timer IRQ: the idle task advances time and scheduling itself.
+         * Keep IF set so keyboard/USB interrupts can still arrive. */
+        asm volatile ("sti");
+        pit_deferred_work();
+        pit_sleep(1);
+        sched_switch();
+    }
 }
 
 int initram_collect(struct multiboot_info *mbi, struct ramfs *fs)
@@ -191,5 +198,5 @@ int initram_getty_init(struct ramfs *fs)
     sched_boot(idle); /* never returns */
 
     for (;;)
-        asm volatile ("sti; hlt");
+        sched_switch();
 }

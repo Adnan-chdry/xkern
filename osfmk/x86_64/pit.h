@@ -13,6 +13,9 @@ uint32_t pit_get_ticks(void);
 uint32_t pit_ms_to_ticks(uint32_t ms);
 void pit_sleep(uint32_t ms);
 void pit_register_irq(void);
-void pit_handler_irq0(void);
+void pit_deferred_work(void);   /* call from task context, not from IRQ0 */
+
+/* Incremented directly by the assembly IRQ0 stub. */
+extern volatile uint32_t g_pit_ticks;
 
 #endif

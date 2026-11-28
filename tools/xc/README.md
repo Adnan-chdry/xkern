@@ -40,7 +40,10 @@ following builtins:
 | `std.outs(str)` | `int` | print a string with a newline |
 | `std.in([prompt])` | `int` | real console input, parsed as an integer |
 | `std.ins([prompt])` | `string` | real console input, one whole line |
+| `std.inpass([prompt])` | `string` | console input with keyboard echo off |
 | `std.streq(a, b)` | `int` | compare two strings |
+| `std.auth(user, pass)` | `int` | 1 if `/etc/loginct/users.conf` matches |
+| `std.setuser(user)` | `int` | set the session user reported by `std.whoami()` |
 | `std.argc(line)` | `int` | count shell-style tokens in a line |
 | `std.arg(line, n)` | `string` | get token `n` from a line |
 | `std.tail(line, n)` | `string` | get tokens from `n` to the end |
@@ -56,3 +59,6 @@ following builtins:
 `main()` must be `int main()` with no parameters. The staged
 `/Applications/shell.app` uses these builtins for real Unix-style commands
 (`help`, `ls`, `cd`, `pwd`, `cat`, `echo`, `uname`, `whoami`, `apps`, `exit`).
+`std.app(path)` / `std.run(path)` spawn another bundle in a new task and
+return its pid (or -1). The staged `/Applications/loginct.app` uses the
+login builtins to authenticate before spawning the shell.

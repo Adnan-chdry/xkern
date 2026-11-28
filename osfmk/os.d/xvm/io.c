@@ -6,6 +6,7 @@
 #include "init_ram_getty.h"
 #include "kernel.h"
 #include "../apprt/apprt.h"
+#include "../loginct.h"
 
 extern const char arch[];
 
@@ -57,6 +58,18 @@ int xvm_io_in_line(const char *prompt, char *buf, u32 cap)
 	if (prompt)
 		klibc.printf("%s", prompt);
 	return klibc.scanf_input(buf, cap);
+}
+
+/* Password input: keep the keyboard driver from echoing typed characters. */
+int xvm_io_in_pass(const char *prompt, char *buf, u32 cap)
+{
+	int ret;
+
+	loginct_set_echo(0);
+	ret = xvm_io_in_line(prompt, buf, cap);
+	klibc.printf("\n");
+	loginct_set_echo(1);
+	return ret;
 }
 
 /* ---- path handling ---------------------------------------------------- */
@@ -307,7 +320,7 @@ const char *xvm_io_uname(void)
 
 const char *xvm_io_whoami(void)
 {
-	return "root";
+	return loginct_current_user();
 }
 
 /* Find a bundle from an absolute path, a relative path, a bare app name or

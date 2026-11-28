@@ -131,7 +131,7 @@ int script_exec(int argc, char *argv[])
         return osd_run_app(argc > 1 ? argv[1] : OSD_INIT_APP_PATH);
     } else if (klibc.strcmp(argv[0], "idle") == 0) {
         for (;;)
-            asm volatile ("sti; hlt");
+            sched_switch();
     } else if (klibc.strcmp(argv[0], "exit") == 0) {
         task_exit(argc > 1 ? (u32)argv[1][0] : 0);
     }else if(klibc.strcmp(argv[0], "panic.if.ret")==0) {

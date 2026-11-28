@@ -1,0 +1,6 @@
+[Unit]
+Description=SMBIOS hardware description
+Target=sysinit
+After=ramfs.service
+Type=oneshot
+ExecStart=true

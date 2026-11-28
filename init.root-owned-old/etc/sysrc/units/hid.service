@@ -1,0 +1,6 @@
+[Unit]
+Description=PS/2 keyboard and mouse
+Target=basic
+ConditionHardware=ps2
+Type=oneshot
+ExecStart=true
