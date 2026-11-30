@@ -1,6 +1,0 @@
-[Unit]
-Description=Hardware report and /dev population
-Target=basic
-After=storage.service
-Type=oneshot
-ExecStart=true

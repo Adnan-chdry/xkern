@@ -6,5 +6,7 @@ int sh_main(){
     char i[256] = {0};  // Initialize to zero
     int ret;
     klibc.printf("[%s #] ",ostype);
-    klibc.scanf("%255s", i);
+    for(;;){
+    klibc.scanf("%s", &i);
+    }
 }

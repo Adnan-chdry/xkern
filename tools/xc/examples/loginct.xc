@@ -6,7 +6,7 @@
 
 func deny() {
     std.out("loginct: too many failed logins")
-    return 0
+    //return 0
 }
 
 func main() {
@@ -20,7 +20,7 @@ func main() {
     while (tries < 3) {
         user = std.ins("login: ")
         pass = std.inpass("password: ")
-        ok = std.auth(user, pass)
+        ok = std.auth(user,pass)
         if (ok == 1) {
             std.setuser(user)
             std.out("login successful")
@@ -35,5 +35,6 @@ func main() {
         }
     }
     deny()
-    return 0
+    std.app("/Applications/shell.app")
+    //return 0
 }

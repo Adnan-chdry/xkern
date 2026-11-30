@@ -1,7 +1,0 @@
-[Unit]
-Description=Block storage and devfs nodes
-Target=basic
-After=usb.service
-ConditionPerm=CON_GET_STORAGE
-Type=oneshot
-ExecStart=true

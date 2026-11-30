@@ -205,6 +205,7 @@ static void true_smbios_init(void)
  * deliberately outside the USB_DEBUG branch so the service graph always starts. */
 static void __init(void)
 {
+    devfs_init(); //start the init for devfs
 
 #if PS2_HW == 1
     atkbd_init();

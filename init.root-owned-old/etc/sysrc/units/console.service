@@ -1,6 +1,0 @@
-[Unit]
-Description=Kernel text console
-Target=sysinit
-After=boot-logo.service
-Type=oneshot
-ExecStart=echo [sysrc] console ready

@@ -6,37 +6,6 @@
 #include "types.h"
 #include "string.h"
 
-/*
- * Intel i915 display driver - GOP handoff modeset
- * ==============================================
- *
- * XKERN boots through GRUB.  On UEFI systems GRUB uses GOP to set a linear
- * framebuffer and passes its physical address, pitch and geometry to the
- * kernel in Multiboot 2 tags.  On BIOS systems the VBE framebuffer tag carries
- * the same information.  graphics_init_early/late() records that mode and the
- * software framebuffer backend draws into it.
- *
- * This driver does not change geometry.  It reprograms the Intel display
- * engine to scan out the exact framebuffer handed off by firmware.  That keeps
- * LVGL and all existing drawing code valid while giving the kernel explicit
- * ownership of display clocks/planes/pipes instead of relying on GOP state
- * surviving forever.
- *
- * Limitations / safety notes
- * --------------------------
- * - We only support the inherited GOP/VBE mode.  No EDID parsing, no mode
- *   enumeration, no dynamic resolution changes.
- * - Only pipe A / plane A are programmed.  This matches the common GOP handoff
- *   configuration; if hardware is in an unexpected state we fall back.
- * - Legacy PLL programming is best-effort and conservative.  If we cannot find
- *   a sane DPLL/FP divisor pair, we preserve the current PLL configuration and
- *   only re-arm plane/scanout registers.
- * - Gen8+ display programming is substantially more complex (CDCLK, DDI/PHY,
- *   FBC, atomic state).  We preserve GOP PLL/CDCLK setup and re-arm the pipe A
- *   scanout registers, which is the safe handoff path.
- * - All MMIO polling loops are bounded.  On timeout or invalid state the driver
- *   logs and returns failure without intentionally blanking the display.
- */
 
 #define I915_LOG "i915"
 

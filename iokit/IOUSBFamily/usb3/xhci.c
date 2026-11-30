@@ -4,6 +4,15 @@
 // TSC timers.  The event ring is drained by the polling loop in
 // xhci_event_wait(); with USB_USE_INTERRUPTS the controller's hard IRQ
 // also services it via the generic IRQ dispatch in core/usb_irq.c.
+//
+// Changes in this revision (control-transfer stall on config descriptor):
+//  - Setup stage TRB no longer sets the Chain bit (reserved on Setup TRBs).
+//  - Low-speed control transfers get a short turnaround gap; the speed is
+//    read from the output Slot Context so no struct usb_pipe field is
+//    assumed.
+//  - Timeout path does a last event sweep and logs whether a late event
+//    arrived, plus PORTSC/EP state, to tell "slow device" from "xHC still
+//    NAK-retrying".
 
 #include "xhci.h"
 #include "IOPCIFamily/pci.h"
@@ -35,6 +44,29 @@
                                  | XHCI_PORTSC_PRC | XHCI_PORTSC_PLC \
                                  | XHCI_PORTSC_CEC)
 
+/* PORTSC registers are indexed from 0: pr[5] is hardware port 6.  The
+ * enumeration code carries that zero-based index, so do NOT add one here.
+ * The off-by-one seen in logs was in usb.c's printed port number, fixed
+ * there instead; adding one to the register index makes us drive port 7
+ * and Address Device fails with CC 4. */
+#define XHCI_PORTSC(xhci, port) ((xhci)->pr[port].portsc)
+
+/* PORTSC.PLS value for an Inactive USB3 link (local name: header-safe). */
+#define XHCI_LOCAL_PLS_INACTIVE 6
+
+/* Endpoint context states (EP Context DW0 bits 2:0). */
+#define XHCI_LOCAL_EPS_DISABLED 0
+#define XHCI_LOCAL_EPS_RUNNING  1
+#define XHCI_LOCAL_EPS_HALTED   2
+#define XHCI_LOCAL_EPS_STOPPED  3
+#define XHCI_LOCAL_EPS_ERROR    4
+
+/* xHCI Slot Context speed IDs (PORTSC Port Speed values). */
+#define XHCI_LOCAL_SPEED_LOW    2
+
+/* Turnaround gap before each control transfer to a low-speed device. */
+#define XHCI_LS_CTRL_GAP_MS     5
+
 static u32 xhci_portsc_neutral(u32 portsc)
 {
     u32 ro = XHCI_PORTSC_CCS | XHCI_PORTSC_OCA
@@ -43,6 +75,17 @@ static u32 xhci_portsc_neutral(u32 portsc)
     u32 rw = (XHCI_PORTSC_PLS_MASK << XHCI_PORTSC_PLS_SHIFT)
              | XHCI_PORTSC_PP | XHCI_PORTSC_WAKE_MASK;
     return portsc & (ro | rw);
+}
+
+/* Ack the RW1C change bits (CSC/PEC/WRC/OCC/PRC/PLC/CEC) of one port.
+ * PED is RW1C too (writing 1 disables the port) and is deliberately
+ * not part of the neutral value. */
+static void xhci_port_ack(struct usb_xhci_s *xhci, u32 port)
+{
+    u32 portsc = XHCI_PORTSC(xhci, port);
+    u32 changes = portsc & XHCI_PORTSC_CHANGE_MASK;
+    if (changes)
+        XHCI_PORTSC(xhci, port) = xhci_portsc_neutral(portsc) | changes;
 }
 
 
@@ -142,70 +185,59 @@ static void intel_usb_port_switchover(u8 bus, u8 dev, u8 func,
         return;
     }
 
-    klog("XHCI", "Intel route: checking EHCI companions");
-    int has_intel_ehci = 0;
-    for (int i = 0; i < pci_device_count(); i++) {
-        struct pci_device *pd = pci_get_device(i);
-        if (pd && pd->present && pd->vendor_id == PCI_VENDOR_INTEL
-            && pd->class_code == XHCI_PCI_CLASS
-            && pd->subclass == XHCI_PCI_SUBCLASS
-            && pd->progif == 0x20) {
-            has_intel_ehci = 1;
-            break;
-        }
-    }
-    if (!has_intel_ehci) {
-        klog("XHCI", "no Intel EHCI companion; port routing unchanged");
-        return;
-    }
-    xhci_step(131);
+    /* The two masks are independent: an unusable USB3PRM must not skip
+     * USB2 routing, and EHCI companion visibility does not gate routing
+     * (firmware may hide the EHCI function but leave ports on it). */
+    klog("XHCI", "Intel route: switching ports to xHCI");
 
-    /* Read USB3PRM (USB 3.0 Port Routing Mask) */
+    /* Enable SuperSpeed terminations first. */
     u32 usb3_mask = pci_config_read(bus, dev, func, PCI_INTEL_USB3PRM);
-    xhci_step(132);
-
-    /* If USB3PRM is invalid (unpopulated or not readable), skip */
-    if (usb3_mask == 0xFFFFFFFF || !usb3_mask) {
-        klog("XHCI", "Intel USB3PRM=%08x, skipping switchover", usb3_mask);
-        return;
+    if (usb3_mask && usb3_mask != 0xFFFFFFFF) {
+        pci_config_write(bus, dev, func, PCI_INTEL_PSSEN, usb3_mask);
+        u32 pssen_rb = pci_config_read(bus, dev, func, PCI_INTEL_PSSEN);
+        klog("XHCI", "Intel USB3 ports enabled: mask=%08x readback=%08x",
+             usb3_mask, pssen_rb);
+    } else {
+        klog("XHCI", "Intel USB3PRM=%08x, skipping USB3 enable", usb3_mask);
     }
 
-    /* Enable SuperSpeed terminations in USB3_PSSEN first */
-    pci_config_write(bus, dev, func, PCI_INTEL_PSSEN, usb3_mask);
-    u32 pssen_rb = pci_config_read(bus, dev, func, PCI_INTEL_PSSEN);
-    klog("XHCI", "Intel USB3 ports enabled: mask=%08x readback=%08x",
-         usb3_mask, pssen_rb);
-    xhci_step(133);
-
-    /* Read USB2PRM (USB 2.0 Port Routing Mask) */
+    /* Then hand the switchable USB2 ports to xHCI. */
     u32 usb2_mask = pci_config_read(bus, dev, func, PCI_INTEL_USB2PRM);
-    xhci_step(134);
-
     if (usb2_mask && usb2_mask != 0xFFFFFFFF) {
-        /* Switch USB 2.0 lines over to xHCI */
         pci_config_write(bus, dev, func, PCI_INTEL_XUSB2PR, usb2_mask);
         u32 xusb2pr_rb = pci_config_read(bus, dev, func, PCI_INTEL_XUSB2PR);
         klog("XHCI", "Intel USB2 ports routed: mask=%08x readback=%08x",
              usb2_mask, xusb2pr_rb);
-        xhci_step(135);
+    } else {
+        klog("XHCI", "Intel USB2PRM=%08x, skipping USB2 routing", usb2_mask);
     }
 
     //usb_msleep(20);
-    xhci_step(136);
 }
 
 /*
  * Wake the function to D0 via its Power Management capability.
  * Firmware parks unused controllers in D3; MMIO access to a D3 PCH
  * internal device is undefined and can freeze the whole board.
+ *
+ * Call this BEFORE programming BARs / the command register: if the
+ * PM capability reports NoSoftReset=0, the D3->D0 transition may reset
+ * config space.
  */
 static int pci_set_d0(u8 bus, u8 dev, u8 func)
 {
     xhci_step(2);
-    u8 cap_ptr = pci_config_read_byte(bus, dev, func, PCI_CAPABILITIES);
+
+    /* Status register is the high half of dword 0x04; bit 4 says the
+     * function has a capabilities list at all. */
+    u32 stcmd = pci_config_read(bus, dev, func, 0x04);
+    if (stcmd == 0xFFFFFFFF)
+        return -1;
+    if (!((stcmd >> 16) & 0x10))
+        return 0;                       /* no capability list, no PM cap */
+
+    u8 cap_ptr = pci_config_read_byte(bus, dev, func, PCI_CAPABILITIES) & 0xFC;
     for (int guard = 0; guard < 48 && cap_ptr >= 0x40; guard++) {
-        if (cap_ptr > 0xFC)
-            return -1;
         u8 cap_id = pci_config_read_byte(bus, dev, func, cap_ptr);
         if (cap_id == 0xFF)
             return -1;
@@ -221,24 +253,26 @@ static int pci_set_d0(u8 bus, u8 dev, u8 func)
                  cap_ptr, state);
             if (state != 0) {
                 pmcsr &= ~0x0003u;
-                pmcsr &= ~0x8000u;
+                pmcsr &= ~0x8000u;      /* writing 0 leaves PME_Status alone */
                 pci_config_write_word(bus, dev, func, pmcsr_offset, pmcsr);
                 xhci_step(4);
                 usb_msleep(20);     /* D3 -> D0 transition time */
                 xhci_step(5);
-                klog("XHCI", "woke controller from D%d to D0",
-                     state);
                 value = pci_config_read(bus, dev, func, dword_offset);
                 pmcsr = (value >> shift) & 0xFFFF;
                 if ((pmcsr & 0x03) != 0) {
                     klog("XHCI", "failed to enter D0, PMCSR=%04x", pmcsr);
                     return -1;
                 }
+                klog("XHCI", "woke controller from D%d to D0",
+                     state);
+                if (!(pmcsr & 0x0008))
+                    klog("XHCI", "NoSoftReset clear: config space may have been reset");
             }
             return 0;
         }
-        u8 next = pci_config_read_byte(bus, dev, func, cap_ptr + 1);
-        if (!next || next < 0x40 || next == cap_ptr)
+        u8 next = pci_config_read_byte(bus, dev, func, cap_ptr + 1) & 0xFC;
+        if (next < 0x40 || next == cap_ptr)
             break;
         cap_ptr = next;
     }
@@ -272,6 +306,7 @@ static void pci_dump_serial_bus(void)
 #define XHCI_PAGE_SIZE      4096
 #define XHCI_MAX_PORTS      128
 #define XHCI_PORT_SETTLE_ATTEMPTS 60   /* 60 x 10ms = XHCI_TIME_POSTPOWER */
+#define XHCI_PORT_STABLE_ATTEMPTS 10   /* 10 x 10ms of unchanged port count */
 
 /* Event TRBs carry a DMA bus address.  Resolve it through the controller's
  * registered rings instead of treating it as a CPU virtual address. */
@@ -388,18 +423,39 @@ static int xhci_slot_valid(struct usb_xhci_s *xhci, u32 slotid)
  * 0=disabled, 1=running, 2=halted, 3=stopped, 4=error. */
 static int xhci_ep_state(struct usb_xhci_s *xhci, u32 slotid, u32 epid)
 {
-    if (!xhci_slot_valid(xhci, slotid) || epid == 0 || epid > 31
-        || !xhci->devs[slotid].ptr_low)
+    if (!xhci_slot_valid(xhci, slotid) || epid == 0 || epid > 31)
         return -1;
 
     dma_addr_t dma = ((dma_addr_t)xhci->devs[slotid].ptr_high << 32)
                      | xhci->devs[slotid].ptr_low;
-    struct xhci_epctx *ep = (void *)((u8 *)usb_dma_to_va(dma)
-                                     + (epid << (5 + xhci->context64)));
-    if (!ep)
+    if (!dma)
         return -1;
+    u8 *base = (u8 *)usb_dma_to_va(dma);
+    if (!base)
+        return -1;
+    struct xhci_epctx *ep = (void *)(base + (epid << (5 + xhci->context64)));
     usb_dma_invalidate(ep, sizeof(*ep));
     return (int)(ep->ctx[0] & 0x7);
+}
+
+/* Speed ID (Slot Context DW0 bits 23:20, same encoding as PORTSC.Speed) of
+ * the device that owns this slot, read from the output Device Context.
+ * Returns -1 when the context is unavailable.  Reading it from the context
+ * avoids depending on how struct usb_pipe stores its speed. */
+static int xhci_slot_speed_id(struct usb_xhci_s *xhci, u32 slotid)
+{
+    if (!xhci_slot_valid(xhci, slotid))
+        return -1;
+
+    dma_addr_t dma = ((dma_addr_t)xhci->devs[slotid].ptr_high << 32)
+                     | xhci->devs[slotid].ptr_low;
+    if (!dma)
+        return -1;
+    struct xhci_slotctx *slot = usb_dma_to_va(dma);
+    if (!slot)
+        return -1;
+    usb_dma_invalidate(slot, sizeof(*slot));
+    return (int)((slot->ctx[0] >> 20) & 0xf);
 }
 
 /****************************************************************
@@ -425,7 +481,7 @@ static int xhci_hub_detect(struct usbhub_s *hub, u32 port)
         klog("XHCI", "detect for invalid port %u", port + 1);
         return 0;
     }
-    return xhci_port_connected(xhci->pr[port].portsc);
+    return xhci_port_connected(XHCI_PORTSC(xhci, port));
 }
 
 // Reset device on port
@@ -437,46 +493,51 @@ static int xhci_hub_reset(struct usbhub_s *hub, u32 port)
         return -1;
     }
 
-    u32 portsc = xhci->pr[port].portsc;
+    u32 portsc = XHCI_PORTSC(xhci, port);
     if (!xhci_port_connected(portsc))
         // Device no longer connected (or port register is unusable)?!
         return -1;
 
     u32 speed = xhci_get_field(portsc, XHCI_PORTSC_SPEED);
+    u32 pls = xhci_get_field(portsc, XHCI_PORTSC_PLS);
     int wait_wpr = 0;
     if (speed == 4) {
-        /* SuperSpeed link training puts the port in U0, but that is not a
-         * USB device reset.  Issue a Warm Port Reset and wait for WPR to
-         * clear with PED set.  Wait briefly for a still-training link to
-         * reach U0 before starting it. */
+        /* USB3 link training to U0 is not a device reset: firmware may have
+         * left the device already addressed.  Address Device then fails with
+         * CC 4 (USB transaction error).  Give a still-training link a short
+         * time to settle, then always issue a Warm Port Reset so the device
+         * is in Default state before we send SET_ADDRESS. */
         u32 link_end = usb_now_ms() + 100;
-        while (xhci_get_field(portsc, XHCI_PORTSC_PLS) != PLS_U0) {
+        while (pls != PLS_U0 && pls != XHCI_LOCAL_PLS_INACTIVE) {
             if ((s32)(usb_now_ms() - link_end) >= 0) {
                 klog("XHCI", "port %u never reached U0 (PLS=%u)",
-                     port + 1, xhci_get_field(portsc, XHCI_PORTSC_PLS));
+                     port + 1, pls);
                 return -1;
             }
             usb_msleep(1);
-            portsc = xhci->pr[port].portsc;
+            portsc = XHCI_PORTSC(xhci, port);
+            if (!(portsc & XHCI_PORTSC_CCS))
+                return -1;
+            pls = xhci_get_field(portsc, XHCI_PORTSC_PLS);
         }
-        klog("XHCI", "port %u: warm port reset", port + 1);
+        klog("XHCI", "port %u: warm port reset (PLS=%u)", port + 1, pls);
         wait_wpr = 1;
-        xhci->pr[port].portsc = xhci_portsc_neutral(portsc)
+        portsc = XHCI_PORTSC(xhci, port);
+        XHCI_PORTSC(xhci, port) = xhci_portsc_neutral(portsc)
                     | XHCI_PORTSC_WPR;
-    } else if (xhci_get_field(portsc, XHCI_PORTSC_PLS) == PLS_POLLING) {
+    } else if (pls == PLS_POLLING) {
         // A USB2 port - perform device reset
-        xhci->pr[port].portsc = xhci_portsc_neutral(portsc)
+        XHCI_PORTSC(xhci, port) = xhci_portsc_neutral(portsc)
                     | XHCI_PORTSC_PR;
     } else {
-        klog("XHCI", "port %u: no reset for link state %u", port + 1,
-             xhci_get_field(portsc, XHCI_PORTSC_PLS));
+        klog("XHCI", "port %u: no reset for link state %u", port + 1, pls);
         return -1;
     }
 
     // Wait for device to complete reset and be enabled
     u32 end = usb_now_ms() + 200;
     for (;;) {
-        portsc = xhci->pr[port].portsc;
+        portsc = XHCI_PORTSC(xhci, port);
         if (!(portsc & XHCI_PORTSC_CCS))
             // Device disconnected during reset
             return -1;
@@ -492,13 +553,16 @@ static int xhci_hub_reset(struct usbhub_s *hub, u32 port)
         usb_msleep(1);
     }
 
+    // Clear PRC/WRC/PEC/CSC/PLC left over from the reset.
+    xhci_port_ack(xhci, port);
+
     int rc = speed_from_xhci[xhci_get_field(portsc, XHCI_PORTSC_SPEED)];
     if (rc < 0) {
         klog("XHCI", "port %u reset with invalid speed %u", port + 1,
              xhci_get_field(portsc, XHCI_PORTSC_SPEED));
         return -1;
     }
-    klog("XHCI", "port %d enabled, speed %d", port + 1, rc);
+    klog("XHCI", "port %u enabled, speed %d", port + 1, rc);
     return rc;
 }
 
@@ -519,7 +583,7 @@ static struct usbhub_op_s xhci_hub_ops = {
 static void xhci_dump_ports(struct usb_xhci_s *xhci)
 {
     for (u32 i = 0; i < xhci->ports; i++) {
-        u32 portsc = xhci->pr[i].portsc;
+        u32 portsc = XHCI_PORTSC(xhci, i);
         klog("XHCI", "port %d: portsc=%08x", i + 1,
              portsc);
         if (portsc & XHCI_PORTSC_CCS)
@@ -536,11 +600,22 @@ static int xhci_check_ports(struct usb_xhci_s *xhci)
 {
     klog("XHCI", "scanning %d ports", xhci->ports);
 
+    /* Clear stale change bits (e.g. WRC left set by firmware) so they
+     * cannot generate spurious port-change events later. */
+    for (u32 i = 0; i < xhci->ports; i++)
+        xhci_port_ack(xhci, i);
+
     /* Wait for port power to stabilize and links to settle.  Use a fixed
      * iteration count rather than a TSC deadline: if calibration or the
      * TSC is broken on real firmware, the time-based loop never exited
-     * and the boot stopped right here with "scanning N ports". */
+     * and the boot stopped right here with "scanning N ports".
+     *
+     * Do not stop at the first port that shows CCS: a fast USB2 device
+     * would end the wait before slower USB3 links finish training.  Wait
+     * until the connected-port count has been unchanged for a while. */
     int found = 0;
+    int last_found = -1;
+    u32 stable = 0;
     u32 attempt = 0;
     for (; attempt < XHCI_PORT_SETTLE_ATTEMPTS; attempt++) {
         found = 0;
@@ -554,15 +629,20 @@ static int xhci_check_ports(struct usb_xhci_s *xhci)
              * on one port register is identifiable from the serial log. */
             if (attempt == 0)
                 klog("XHCI", "settle: reading port %u", i + 1);
-            portsc = xhci->pr[i].portsc;
+            portsc = XHCI_PORTSC(xhci, i);
             if (attempt == 0)
                 klog("XHCI", "settle: port %u PORTSC=%08x%s", i + 1,
                      portsc, xhci_port_connected(portsc) ? " connected" : "");
             if (xhci_port_connected(portsc))
                 found++;
         }
-        if (found)
-            break;
+        if (found && found == last_found) {
+            if (++stable >= XHCI_PORT_STABLE_ATTEMPTS)
+                break;
+        } else {
+            stable = 0;
+        }
+        last_found = found;
         usb_msleep(10);
     }
     klog("XHCI", "port settle done: attempt=%u found=%d", attempt, found);
@@ -574,7 +654,7 @@ static int xhci_check_ports(struct usb_xhci_s *xhci)
     u32 connected[XHCI_MAX_PORTS];
     u32 connected_count = 0;
     for (u32 i = 0; i < xhci->ports && connected_count < XHCI_MAX_PORTS; i++) {
-        u32 portsc = xhci->pr[i].portsc;
+        u32 portsc = XHCI_PORTSC(xhci, i);
         if (!xhci_port_connected(portsc))
             continue;
         connected[connected_count++] = i;
@@ -583,7 +663,7 @@ static int xhci_check_ports(struct usb_xhci_s *xhci)
              xhci_get_field(portsc, XHCI_PORTSC_PLS),
              (portsc & XHCI_PORTSC_PED) ? " enabled" : "");
     }
-    klog("XHCI", "step 195: %u of %u ports connected", connected_count,
+    klog("XHCI", "%u of %u ports connected", connected_count,
          xhci->ports);
 
     struct usbhub_s hub;
@@ -594,7 +674,7 @@ static int xhci_check_ports(struct usb_xhci_s *xhci)
     hub.portlist_count = connected_count;
     hub.op = &xhci_hub_ops;
     usb_enumerate(&hub);
-    klog("XHCI", "step 196: enumeration complete, devices=%u", hub.devcount);
+    klog("XHCI", "enumeration complete, devices=%u", hub.devcount);
 
     if (!hub.devcount) {
         klog("XHCI", "no devices - dumping raw port state:");
@@ -609,6 +689,12 @@ static int xhci_check_ports(struct usb_xhci_s *xhci)
 #define XHCI_XECP_LEGSUP      1
 #define XHCI_LEGSUP_BIOS_OWN  (1 << 16)
 #define XHCI_LEGSUP_OS_OWN    (1 << 24)
+
+/* USBLEGCTLSTS (legacy support capability, dword 1), xHCI spec 7.1.2 */
+#define XHCI_LEGCTL_SMI_ENABLES ((1u << 0) | (1u << 4) | (1u << 13) \
+                                 | (1u << 14) | (1u << 15))
+#define XHCI_LEGCTL_RW1C_STS    ((1u << 20) | (7u << 29))
+#define XHCI_LEGCTL_ACK_OWN_STS (7u << 29)   /* ownership/PCI cmd/BAR SMIs */
 
 /*
  * Take controller ownership from the BIOS/SMI handler (xHCI spec 7.1).
@@ -646,9 +732,17 @@ static void xhci_bios_handoff(struct usb_xhci_s *xhci)
                 klog("XHCI", "warning: BIOS kept xHCI ownership");
             else
                 klog("XHCI", "BIOS handoff complete");
-            // Silence firmware SMI sources.
-            cap[1] = 0;
-            klog("XHCI", "SMI enables cleared");
+            // Silence firmware SMI sources: read-modify-write so reserved
+            // bits are preserved, clear only the SMI enables, and write 1
+            // to the ownership/PCI-command/BAR status bits (RW1C) to ack
+            // them.  Other RW1C bits are written as 0 (left untouched).
+            u32 ctl = cap[1];
+            ctl &= ~XHCI_LEGCTL_SMI_ENABLES;
+            ctl &= ~XHCI_LEGCTL_RW1C_STS;
+            ctl |= XHCI_LEGCTL_ACK_OWN_STS;
+            cap[1] = ctl;
+            klog("XHCI", "SMI enables cleared (legctl %08x -> %08x)",
+                 ctl, cap[1]);
             return;
         }
         if (!next)
@@ -663,24 +757,35 @@ static void xhci_bios_handoff(struct usb_xhci_s *xhci)
  * firmware guards its device MMIO so aggressively that even READING
  * the EHCI legacy block freezes it - but the PCH PMC exposes SMI_EN
  * as plain I/O ports at ACPI PMBASE+0x30, with dedicated bits for
- * the legacy USB handlers:
- *   bit 13 LEGACY_USB_EN, bit 14 LEGACY_USB2_EN
- * PMBASE derives from FADT: PM1a_CNT sits at PMBASE+4 on Intel.
+ * the legacy USB handlers (Intel PCH / ICH SMI_EN layout):
+ *   bit 3 LEGACY_USB_EN, bit 17 LEGACY_USB2_EN, bit 18 INTEL_USB2_EN
+ * (bits 13/14 are TCO_EN / PERIODIC_EN and must NOT be touched.)
+ * PMBASE comes from the LPC bridge (D31:F0 @0x40).
  * Only the USB sources are cleared - global SMI stays enabled.
+ *
+ * NOTE: nothing in this file calls this function; it is kept for boards
+ * where the firmware SMI handler still owns USB after the xHCI handoff.
  */
-static void pch_disable_usb_smi(void)
+#define PCH_ACPI_CNTL           0x44
+#define PCH_ACPI_EN             0x80        /* ACPI_CNTL bit 7 */
+#define PCH_SMI_EN_LEGACY_USB   (1u << 3)
+#define PCH_SMI_EN_LEGACY_USB2  (1u << 17)
+#define PCH_SMI_EN_INTEL_USB2   (1u << 18)
+
+static void __attribute__((unused)) pch_disable_usb_smi(void)
 {
     /* The FADT's pm1a_cnt_blk can be stale on this board - trust the
-     * LPC bridge (D31:F0) instead: PMBASE @0x40, enable bit in
-     * ACPI_CNTL @0x44 bit0. */
+     * LPC bridge (D31:F0) instead: PMBASE @0x40, ACPI_EN is bit 7 of
+     * ACPI_CNTL @0x44 (bits 2:0 are SCI_IRQ_SEL and must not change). */
     u32 lpc_raw = pci_config_read(0, 31, 0, 0x40);
     u16 lpc_base = (u16)(lpc_raw & 0xFF80);
-    u32 cntl = pci_config_read(0, 31, 0, 0x44);
+    u32 cntl_dw = pci_config_read(0, 31, 0, PCH_ACPI_CNTL);
+    u8 cntl = (u8)(cntl_dw & 0xFF);
 
     u32 fadt_cnt = acpi_fadt ? acpi_fadt->pm1a_cnt_blk : 0;
     u16 fadt_base = fadt_cnt ? (u16)(fadt_cnt - 0x04) : 0;
 
-    klog("XHCI", "lpc pmbase raw=%08x -> %04x, cntl=%08x | fadt=%04x",
+    klog("XHCI", "lpc pmbase raw=%08x -> %04x, acpi_cntl=%02x | fadt=%04x",
          lpc_raw, lpc_base, cntl, fadt_base);
 
     u16 pmbase;
@@ -692,9 +797,10 @@ static void pch_disable_usb_smi(void)
              fadt_base);
         pmbase = fadt_base;
     } else {
-        if (!(cntl & 1)) {
+        if (!(cntl & PCH_ACPI_EN)) {
             klog("XHCI", "acpi io decode disabled - enabling");
-            pci_config_write(0, 31, 0, 0x44, cntl | 0x00000001);
+            pci_config_write_word(0, 31, 0, PCH_ACPI_CNTL,
+                                  (u16)((cntl_dw & 0xFFFF) | PCH_ACPI_EN));
         }
         pmbase = lpc_base;
     }
@@ -705,7 +811,8 @@ static void pch_disable_usb_smi(void)
 
     klog("XHCI", "reading smi_en");
     u32 en = inl(pmbase + 0x30);
-    u32 usb_bits = (u32)((1 << 13) | (1 << 14));   /* LEGACY_USB{,2}_EN */
+    u32 usb_bits = PCH_SMI_EN_LEGACY_USB | PCH_SMI_EN_LEGACY_USB2
+                   | PCH_SMI_EN_INTEL_USB2;
     klog("XHCI", "smi_en=%08x", en);
 
     if (!(en & usb_bits)) {
@@ -722,12 +829,12 @@ static void pch_disable_usb_smi(void)
     klog("XHCI", "smi_en readback");
     u32 rb = inl(pmbase + 0x30);
     klog("XHCI", "smi_en after=%08x%s", rb,
-         (rb & ((1 << 13) | (1 << 14))) ? " USB-BITS-STILL-SET" : "");
+         (rb & usb_bits) ? " USB-BITS-STILL-SET" : "");
 
+    /* SMI_STS USB bits mirror the underlying event and are read-only;
+     * just log them. */
     u32 sts = inl(pmbase + 0x34);
     klog("XHCI", "smi_sts=%08x", sts);
-    if (sts & ((1 << 13) | (1 << 14)))
-        outl(pmbase + 0x34, sts & ((1 << 13) | (1 << 14)));
 }
 
 #ifdef USB_EHCI_DISARM
@@ -863,12 +970,12 @@ static int configure_xhci(struct usb_xhci_s *xhci)
     int port_power_changed = 0;
     if (hccparams & XHCI_HCC_PPC) {
         for (u32 i = 0; i < xhci->ports; i++) {
-            u32 portsc = xhci->pr[i].portsc;
-            klog("XHCI", "post-reset: port %u PORTSC=%08x", i + 1,
+            u32 portsc = XHCI_PORTSC(xhci, i);
+            klog("XHCI", "post-reset: port %u portsc=<%08x>", i + 1,
                  portsc);
             if (!(portsc & XHCI_PORTSC_PP)) {
                 klog("XHCI", "post-reset: powering port %u", i + 1);
-                xhci->pr[i].portsc = XHCI_PORTSC_PP;
+                XHCI_PORTSC(xhci, i) = XHCI_PORTSC_PP;
                 port_power_changed = 1;
             }
         }
@@ -908,17 +1015,19 @@ static int configure_xhci(struct usb_xhci_s *xhci)
     xhci->evts->cs = 1;
     usb_dma_flush(xhci->evts->ring, XHCI_RING_SIZE);
 
+    /* Spec order (4.9.4 / SeaBIOS): ERSTSZ, ERDP, then ERSTBA last -
+     * writing ERSTBA is what starts the event ring state machine. */
     xhci->ir->erstsz = 1;
-    xhci_set_64(&xhci->ir->erstba_low, &xhci->ir->erstba_high,
-                usb_dma_to_bus(xhci->eseg));
     xhci_set_64(&xhci->ir->erdp_low, &xhci->ir->erdp_high,
                 usb_dma_to_bus(xhci->evts));
+    xhci_set_64(&xhci->ir->erstba_low, &xhci->ir->erstba_high,
+                usb_dma_to_bus(xhci->eseg));
 
     reg = xhci->caps->hcsparams2;
     u32 spb = (reg >> 21 & 0x1f) << 5 | reg >> 27;
     if (spb > 1024) {
         /* garbage readback means the BAR is not what we think it is */
-        klog("XHCI", "implausible scratchpad count %d - aborting", spb);
+        klog("XHCI", "implausible scratchpad count <%d> - aborting", spb);
         goto fail;
     }
     if (spb) {
@@ -960,9 +1069,9 @@ static int configure_xhci(struct usb_xhci_s *xhci)
     // Find devices
     int count = xhci_check_ports(xhci);
     if (count == 0)
-        klog("XHCI", "controller running, no USB devices enumerated");
+        klog("XHCI", "controller running, no USB device(s) found or enumerated");
     else
-        klog("XHCI", "enumeration done, devices=%d", count);
+        klog("XHCI", "enumeration done, devices <%d>", count);
     xhci_step(194);
 
     rc = 0;
@@ -1213,12 +1322,20 @@ int xhci_setup(void)
     /* Route the controller's PCI interrupt line to our dispatcher and
      * let the hardware assert it.  The poll path keeps working as a
      * fallback: xhci_event_wait() sees the same ring state the ISR
-     * updates, so completion is observed either way. */
+     * updates, so completion is observed either way.  Only legacy PIC
+     * lines (1..15) map onto the 0x20+irq gates installed below. */
     u8 irq = pci_config_read(bus, dev, func, PCI_INTERRUPT_LINE) & 0xff;
-    if (irq)
+    if (irq && irq < 16) {
+        /* Make sure INTx is not masked (command bit 10). */
+        u32 c = pci_config_read(bus, dev, func, PCI_COMMAND);
+        if (c & 0x0400)
+            pci_config_write(bus, dev, func, PCI_COMMAND,
+                             (c & 0xFFFF) & ~0x0400u);
         xhci_intr_enable(xhci, irq);
-    else
-        klog("XHCI", "no PCI interrupt line - staying poll-based");
+    } else {
+        klog("XHCI", "no usable PCI interrupt line (%u) - staying poll-based",
+             irq);
+    }
 #endif
 
     return 0;
@@ -1240,11 +1357,24 @@ fail:
 // Signal the hardware to process events on a TRB ring
 static void xhci_doorbell(struct usb_xhci_s *xhci, u32 slotid, u32 value)
 {
+    /* DCI lives in bits 7:0 and Stream ID in bits 31:16; no other bit is
+     * defined.  A stray high bit has been observed to make real controllers
+     * ignore the doorbell entirely. */
+    value &= 0xffff;
+
     /* Order every TRB/context store the device must see ahead of the
      * doorbell write.  Without this fence a 32-bit controller can read
      * stale ring data off the bus. */
     usb_dma_wmb();
+    mmio_wmb();
+
     xhci->db[slotid].doorbell = value;
+
+    /* The write is posted on PCI.  A readback plus a second fence forces it
+     * out to the controller before we start waiting for its event. */
+    mmio_wmb();
+    (void)xhci->db[slotid].doorbell;
+    mmio_wmb();
 }
 
 // Dequeue events on the XHCI event ring
@@ -1304,10 +1434,7 @@ static void xhci_process_events(struct usb_xhci_s *xhci)
                 break;
             }
             // Read status, and clear port status change bits
-            u32 portsc = xhci->pr[port].portsc;
-            u32 pclear = xhci_portsc_neutral(portsc)
-                         | (portsc & XHCI_PORTSC_CHANGE_MASK);
-            xhci->pr[port].portsc = pclear;
+            xhci_port_ack(xhci, port);
             break;
         }
         default:
@@ -1488,7 +1615,7 @@ static int xhci_cmd_submit(struct usb_xhci_s *xhci, struct xhci_inctx *inctx,
             klog("XHCI", "command for invalid port %u", port + 1);
             return -1;
         }
-        u32 portsc = xhci->pr[port].portsc;
+        u32 portsc = XHCI_PORTSC(xhci, port);
         if (!(portsc & XHCI_PORTSC_CCS)) {
             // Device no longer connected?!
             klog("XHCI", "device on port %d disconnected during command",
@@ -1596,6 +1723,17 @@ static int xhci_cmd_reset_endpoint(struct usb_xhci_s *xhci, u32 slotid,
                                 preserve ? TRB_CR_TSP : 0);
 }
 
+/* The root hub port a device's whole tree hangs off.  Slot Context
+ * "Root Hub Port Number" must be this, not the device's port on an
+ * intermediate hub.  For a device on the root hub it is its own port. */
+static u32 xhci_root_port(struct usbdevice_s *usbdev)
+{
+    struct usbdevice_s *walk = usbdev;
+    for (int guard = 0; guard < 8 && walk->hub && walk->hub->usbdev; guard++)
+        walk = walk->hub->usbdev;
+    return walk->port;
+}
+
 static struct xhci_inctx *xhci_alloc_inctx(struct usbdevice_s *usbdev,
                                            int maxepid)
 {
@@ -1609,7 +1747,7 @@ static struct xhci_inctx *xhci_alloc_inctx(struct usbdevice_s *usbdev,
     struct xhci_slotctx *slot = (void *)&in[1 << xhci->context64];
     slot->ctx[0] |= maxepid << 27; // context entries
     slot->ctx[0] |= speed_to_xhci[usbdev->speed] << 20;
-    slot->ctx[1] |= (usbdev->port + 1) << 16;
+    slot->ctx[1] |= (xhci_root_port(usbdev) + 1) << 16;
 
     /* A device behind an external hub needs Hub/TT and Route String fields
      * in its Input Slot Context.  Root-port devices leave them zero. */
@@ -1742,13 +1880,11 @@ static struct usb_pipe *xhci_alloc_pipe(struct usbdevice_s *usbdev,
          * older shift wrote MaxPStreams/LSA and left Interval at zero, which
          * makes real controllers reject the periodic endpoint. */
         u32 interval;
-        if (usbdev->speed == USB_SUPERSPEED) {
-            // SuperSpeed bInterval is already the exponent: 1 => 125us.
+        if (usbdev->speed == USB_SUPERSPEED
+            || usbdev->speed == USB_HIGHSPEED) {
+            // SS/HS bInterval is an exponent: period = 2^(bInterval-1)
+            // microframes, which is exactly the Interval field + 1.
             interval = epdesc->bInterval ? epdesc->bInterval - 1 : 0;
-        } else if (usbdev->speed == USB_HIGHSPEED) {
-            // High speed: bInterval is in microframes, min 4 => 1ms.
-            interval = epdesc->bInterval >= 4
-                       ? epdesc->bInterval - 4 : 0;
         } else {
             // Full/low speed: bInterval is in frames.
             interval = epdesc->bInterval
@@ -1844,6 +1980,43 @@ fail:
     return NULL;
 }
 
+/* Give the device slot back to the controller.  Called by usb.c when
+ * enumeration of a device fails or the device is not used, BEFORE the
+ * default pipe is freed.  It must not run for a device that stays attached:
+ * the device's other endpoints share this slot. */
+void xhci_release_slot(struct usb_pipe *upipe)
+{
+    if (!upipe)
+        return;
+    struct xhci_pipe *pipe = container_of(upipe, struct xhci_pipe, pipe);
+    struct usb_xhci_s *xhci = container_of(pipe->pipe.cntl,
+                                           struct usb_xhci_s, usb);
+    if (pipe->epid != 1 || !xhci_slot_valid(xhci, pipe->slotid))
+        return;
+    if (!xhci->devs[pipe->slotid].ptr_low
+        && !xhci->devs[pipe->slotid].ptr_high)
+        return;                         /* already released */
+
+    u32 slotid = pipe->slotid;
+    int cc = xhci_cmd_disable_slot(xhci, slotid);
+    if (cc != CC_SUCCESS)
+        klog("XHCI", "release slot %u: disable failed (cc %d %s)",
+             slotid, cc, xhci_cc_name(cc));
+
+    /* Free the output Device Context we allocated in xhci_alloc_pipe(). */
+    dma_addr_t dma = ((dma_addr_t)xhci->devs[slotid].ptr_high << 32)
+                     | xhci->devs[slotid].ptr_low;
+    void *ctx = dma ? usb_dma_to_va(dma) : NULL;
+    xhci->devs[slotid].ptr_low = 0;
+    xhci->devs[slotid].ptr_high = 0;
+    usb_dma_flush(&xhci->devs[slotid], sizeof(xhci->devs[slotid]));
+    if (ctx && cc == CC_SUCCESS)
+        usb_dma_free(ctx,
+                     (sizeof(struct xhci_slotctx) * 32) << xhci->context64,
+                     0);
+    pipe->slotid = 0;
+}
+
 struct usb_pipe *xhci_realloc_pipe(struct usbdevice_s *usbdev,
                                    struct usb_pipe *upipe,
                                    struct usb_endpoint_descriptor *epdesc)
@@ -1892,9 +2065,11 @@ static void xhci_xfer_setup(struct xhci_pipe *pipe, int dir, void *cmd,
 {
     struct usb_xhci_s *xhci = container_of(pipe->pipe.cntl,
                                            struct usb_xhci_s, usb);
+    /* Setup Stage TRB: bit 4 (Chain) is reserved here, so it is not set.
+     * Setup -> Data -> Status are tied together by the Data TRB's CH bit
+     * and the Status TRB's IOC, as in Linux. */
     xhci_trb_queue(&pipe->reqs, cmd, USB_CONTROL_SETUP_SIZE,
                    (TR_SETUP << 10) | TRB_TR_IDT
-                   | TRB_TR_CH
                    | ((datalen ? (dir ? 3 : 2) : 0) << 16), 0);
     if (datalen)
         xhci_trb_queue(&pipe->reqs, data, datalen, (TR_DATA << 10)
@@ -1916,84 +2091,157 @@ static void xhci_xfer_normal(struct xhci_pipe *pipe,
     xhci_doorbell(xhci, pipe->slotid, pipe->epid);
 }
 
+/* Dump everything needed to tell WHY a transfer produced no event:
+ * did the xHC consume the Setup TRB (EP dequeue pointer moved past it),
+ * is the port still enabled, did the controller flag a host error, and
+ * are the queued TRBs well formed (cycle bits, chain bits). */
+static void xhci_dump_stall_state(struct usb_xhci_s *xhci,
+                                  struct xhci_pipe *pipe)
+{
+    struct xhci_ring *ring = &pipe->reqs;
+    u32 slotid = pipe->slotid;
+    u32 epid = pipe->epid;
+
+    klog("XHCI", "stall: usbcmd=%08x usbsts=%08x iman=%08x",
+         xhci->op->usbcmd, xhci->op->usbsts, xhci->ir->iman);
+
+    dma_addr_t dma = ((dma_addr_t)xhci->devs[slotid].ptr_high << 32)
+                     | xhci->devs[slotid].ptr_low;
+    u8 *base = dma ? (u8 *)usb_dma_to_va(dma) : NULL;
+    if (base) {
+        struct xhci_slotctx *slot = (void *)base;
+        struct xhci_epctx *ep = (void *)(base
+                                         + (epid << (5 + xhci->context64)));
+        usb_dma_invalidate(slot, sizeof(*slot));
+        usb_dma_invalidate(ep, sizeof(*ep));
+        u32 rport = (slot->ctx[1] >> 16) & 0xff;
+        u32 portsc = (rport && xhci_port_valid(xhci, rport - 1))
+                     ? XHCI_PORTSC(xhci, rport - 1) : 0;
+        klog("XHCI", "stall: slot state=%u root port=%u portsc=%08x",
+             slot->ctx[3] >> 27, rport, portsc);
+        klog("XHCI", "stall: ep state=%u ctx0=%08x ctx1=%08x deq=%08x%08x",
+             ep->ctx[0] & 0x7, ep->ctx[0], ep->ctx[1], ep->deq_high,
+             ep->deq_low);
+    }
+
+    klog("XHCI", "stall: ring base=%08x eidx=%u nidx=%u cs=%u",
+         (u32)usb_dma_to_bus(ring->ring), ring->eidx, ring->nidx, ring->cs);
+    u32 first = ring->nidx > 6 ? ring->nidx - 6 : 0;
+    for (u32 i = first; i < ring->nidx && i < XHCI_RING_ITEMS; i++) {
+        struct xhci_trb *t = &ring->ring[i];
+        klog("XHCI", "stall: trb[%u] ptr=%08x%08x status=%08x control=%08x",
+             i, t->ptr_high, t->ptr_low, t->status, t->control);
+    }
+
+    struct xhci_ring *evts = xhci->evts;
+    struct xhci_trb *e = &evts->ring[evts->nidx];
+    usb_dma_invalidate(e, sizeof(*e));
+    klog("XHCI", "stall: next event idx=%u cs=%u control=%08x status=%08x",
+         evts->nidx, evts->cs, e->control, e->status);
+}
+
+/* Bring an endpoint to a state in which Set TR Dequeue Pointer is legal
+ * (Stopped, or Error).  The rules are:
+ *   Running -> Stop Endpoint
+ *   Halted  -> Reset Endpoint (valid ONLY from Halted: issuing it on a
+ *              Stopped endpoint returns CC 19, Context State Error)
+ *   Stopped -> nothing to do
+ * The state is re-read from the output Device Context after each command.
+ * Returns 0 once the controller no longer owns any TRB on the ring. */
+static int xhci_ep_quiesce(struct usb_xhci_s *xhci, struct xhci_pipe *pipe)
+{
+    u32 slotid = pipe->slotid;
+    u32 epid = pipe->epid;
+    int state = xhci_ep_state(xhci, slotid, epid);
+    klog("XHCI", "quiesce: slot=%u ep=%u state=%d", slotid, epid, state);
+
+    if (state == XHCI_LOCAL_EPS_RUNNING) {
+        int cc = xhci_cmd_stop_endpoint(xhci, slotid, epid);
+        if (cc == -1) {
+            /* Command never completed: the controller may still be
+             * working on the TD, so its buffers must stay mapped. */
+            klog("XHCI", "quiesce: stop endpoint timed out");
+            return -1;
+        }
+        if (cc != CC_SUCCESS)
+            klog("XHCI", "quiesce: stop endpoint cc %d %s (re-checking state)",
+                 cc, xhci_cc_name(cc));
+        /* Any Stopped transfer event precedes the command completion and
+         * was consumed by xhci_event_wait() already; sweep once more. */
+        xhci_process_events(xhci);
+        state = xhci_ep_state(xhci, slotid, epid);
+    }
+
+    if (state == XHCI_LOCAL_EPS_HALTED) {
+        int cc = xhci_cmd_reset_endpoint(xhci, slotid, epid, 0);
+        if (cc != CC_SUCCESS) {
+            klog("XHCI", "quiesce: reset endpoint failed (cc %d %s)",
+                 cc, xhci_cc_name(cc));
+            return -1;
+        }
+        state = xhci_ep_state(xhci, slotid, epid);
+    }
+
+    if (state != XHCI_LOCAL_EPS_STOPPED && state != XHCI_LOCAL_EPS_ERROR) {
+        klog("XHCI", "quiesce: endpoint left in state %d", state);
+        return -1;
+    }
+    return 0;
+}
+
 /* A failed transfer usually leaves the endpoint Halted (stall, babble,
- * transaction error) or Stopped.  A later doorbell on such an endpoint is a
- * no-op and shows up as CC 19 (context state error).  Recover immediately:
- * Reset Endpoint clears a halt, then Set TR Dequeue Pointer skips the failed
- * TD and puts the hardware consumer back at our next free TRB. */
+ * transaction error).  A later doorbell on such an endpoint is a no-op and
+ * shows up as CC 19 (context state error).  Recover immediately: quiesce
+ * the endpoint (Reset Endpoint only if it is actually Halted), then Set TR
+ * Dequeue Pointer skips the failed TD and puts the hardware consumer back
+ * at our next free TRB.  The next doorbell moves a Stopped endpoint back to
+ * Running. */
 static int xhci_recover_endpoint(struct usb_xhci_s *xhci,
                                  struct xhci_pipe *pipe)
 {
-    int rc = 0;
-    int cc = xhci_cmd_reset_endpoint(xhci, pipe->slotid, pipe->epid, 0);
-    if (cc != CC_SUCCESS) {
-        klog("XHCI", "recover: reset endpoint failed (cc %d %s) "
-             "slot=%u ep=%u", cc, xhci_cc_name(cc), pipe->slotid,
-             pipe->epid);
-        /* Still try Set Dequeue: the endpoint may already be Stopped. */
-        rc = -1;
+    if (xhci_ep_quiesce(xhci, pipe) != 0) {
+        klog("XHCI", "recover: could not quiesce slot=%u ep=%u",
+             pipe->slotid, pipe->epid);
+        return -1;
     }
 
-    cc = xhci_cmd_set_tr_dequeue(xhci, pipe->slotid, pipe->epid,
-                                 &pipe->reqs);
+    int cc = xhci_cmd_set_tr_dequeue(xhci, pipe->slotid, pipe->epid,
+                                     &pipe->reqs);
     if (cc != CC_SUCCESS) {
         klog("XHCI", "recover: set dequeue failed (cc %d %s) "
              "slot=%u ep=%u", cc, xhci_cc_name(cc), pipe->slotid,
              pipe->epid);
-        rc = -1;
+        return -1;
     }
 
     pipe->reqs.eidx = pipe->reqs.nidx;
-    return rc;
+    return 0;
 }
 
-/* A timed-out TD may still be owned by the controller.  Stop the endpoint,
- * wait for the stopped transfer event, then reset it so its data toggle and
- * dequeue pointer are consistent before another transfer is queued.  Return
- * zero only when the controller is confirmed stopped: callers must not unmap
- * a buffer that the controller may still be accessing. */
+/* A timed-out TD may still be owned by the controller.  Quiesce the
+ * endpoint (Stop Endpoint if it is Running; Reset Endpoint only if it turns
+ * out to be Halted), then Set TR Dequeue Pointer to skip the cancelled TRBs.
+ * Return zero only when the endpoint is confirmed Stopped: callers must not
+ * unmap a buffer that the controller may still be accessing.  A Stopped
+ * endpoint no longer touches the ring or the data buffer, whether or not it
+ * posted a Stopped transfer event for the cancelled TD. */
 static int xhci_cancel_xfer(struct usb_xhci_s *xhci, struct xhci_pipe *pipe)
 {
-    int stopped = 1;
+    if (xhci_ep_quiesce(xhci, pipe) != 0)
+        return -1;
 
-    int cc = xhci_cmd_stop_endpoint(xhci, pipe->slotid, pipe->epid);
-    if (cc != CC_SUCCESS) {
-        klog("XHCI", "stop endpoint failed during cancel (cc %d %s)",
-             cc, xhci_cc_name(cc));
-        stopped = 0;
-    }
-
-    u32 end = usb_now_ms() + 100;
-    while (xhci_ring_busy(&pipe->reqs)) {
-        xhci_process_events(xhci);
-        if ((s32)(usb_now_ms() - end) >= 0) {
-            klog("XHCI", "cancel: endpoint ring still busy "
-                 "(eidx=%u nidx=%u)", pipe->reqs.eidx, pipe->reqs.nidx);
-            stopped = 0;
-            break;
-        }
-        usb_msleep(1);
-    }
-
-    cc = xhci_cmd_reset_endpoint(xhci, pipe->slotid, pipe->epid, 0);
-    if (cc != CC_SUCCESS) {
-        klog("XHCI", "reset endpoint failed during cancel (cc %d %s)",
-             cc, xhci_cc_name(cc));
-        stopped = 0;
-    }
-    cc = xhci_cmd_set_tr_dequeue(xhci, pipe->slotid, pipe->epid,
-                                 &pipe->reqs);
+    int cc = xhci_cmd_set_tr_dequeue(xhci, pipe->slotid, pipe->epid,
+                                     &pipe->reqs);
     if (cc != CC_SUCCESS) {
         klog("XHCI", "set dequeue failed during cancel (cc %d %s)",
              cc, xhci_cc_name(cc));
-        stopped = 0;
+        return -1;
     }
 
     /* Whatever the controller did with the cancelled TRBs, our software
      * indices must agree before the ring is reused. */
-    if (stopped)
-        pipe->reqs.eidx = pipe->reqs.nidx;
-    return stopped ? 0 : -1;
+    pipe->reqs.eidx = pipe->reqs.nidx;
+    return 0;
 }
 
 int xhci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
@@ -2039,31 +2287,70 @@ int xhci_send_pipe(struct usb_pipe *p, int dir, const void *cmd,
             result = 0;
             goto done;
         }
+        /* Low-speed devices are slow to turn around between control
+         * requests.  A device that is not ready NAKs forever and the xHC
+         * keeps retrying, which looks like a transfer with no event. */
+        if (xhci_slot_speed_id(xhci, pipe->slotid) == XHCI_LOCAL_SPEED_LOW)
+            usb_msleep(XHCI_LS_CTRL_GAP_MS);
         xhci_xfer_setup(pipe, dir, (void *)req, data, datalen, data_dma);
     } else {
         xhci_xfer_normal(pipe, data, datalen, data_dma);
     }
 
     int cc = xhci_event_wait(xhci, &pipe->reqs, usb_xfer_time(p, datalen));
-    if (cc == -1)
+    if (cc == -1) {
         klog("XHCI", "timeout: slot=%u epid=%u hw_ep_state=%d ring "
              "eidx=%u nidx=%u cs=%u", pipe->slotid, pipe->epid,
              xhci_ep_state(xhci, pipe->slotid, pipe->epid),
              pipe->reqs.eidx, pipe->reqs.nidx, pipe->reqs.cs);
-    if (cc == -1 && xhci_cancel_xfer(xhci, pipe) != 0) {
-        klog("XHCI", "slot %u epid %u not stopped after timeout: "
-             "buffer left mapped and endpoint quarantined",
-             pipe->slotid, pipe->epid);
-        keep_xfer = 1;
-        goto done;
+        /* Capture controller/endpoint/ring state BEFORE cancelling, so the
+         * log shows whether the xHC ever consumed the Setup TRB. */
+        xhci_dump_stall_state(xhci, pipe);
+
+        /* One last sweep: a late event means a slow device, no event means
+         * the xHC is still NAK-retrying (or the device went silent). */
+        xhci_process_events(xhci);
+        if (!xhci_ring_busy(&pipe->reqs)) {
+            cc = (int)((pipe->reqs.evt.status >> 24) & 0xff);
+            klog("XHCI", "timeout: LATE event arrived cc=%d %s "
+                 "(device slow, not dead)", cc, xhci_cc_name(cc));
+        } else {
+            u32 rport = (u32)-1;
+            u32 portsc = 0;
+            struct xhci_slotctx *sc = NULL;
+            dma_addr_t sdma = ((dma_addr_t)xhci->devs[pipe->slotid].ptr_high
+                               << 32) | xhci->devs[pipe->slotid].ptr_low;
+            if (sdma)
+                sc = usb_dma_to_va(sdma);
+            if (sc) {
+                usb_dma_invalidate(sc, sizeof(*sc));
+                rport = (sc->ctx[1] >> 16) & 0xff;
+            }
+            if (rport && rport != (u32)-1 && xhci_port_valid(xhci, rport - 1))
+                portsc = XHCI_PORTSC(xhci, rport - 1);
+            klog("XHCI", "timeout: no late event; ep state=%d "
+                 "portsc=%08x usbsts=%08x",
+                 xhci_ep_state(xhci, pipe->slotid, pipe->epid),
+                 portsc, xhci->op->usbsts);
+        }
+    }
+
+    if (cc == -1) {
+        if (xhci_cancel_xfer(xhci, pipe) != 0) {
+            klog("XHCI", "slot %u epid %u not stopped after timeout: "
+                 "buffer left mapped and endpoint quarantined",
+                 pipe->slotid, pipe->epid);
+            keep_xfer = 1;
+            goto done;
+        }
     }
 
     if (cc != CC_SUCCESS && cc != CC_SHORT_PACKET) {
         klog("XHCI", "xfer failed (cc %d %s) slot=%u epid=%u dir=%d "
-             "cmd=%d len=%d ring eidx=%u nidx=%u cs=%u",
+             "cmd=%d len=%d ring eidx=%u nidx=%u cs=%u hw_ep_state=%d",
              cc, xhci_cc_name(cc), pipe->slotid, pipe->epid, dir,
              cmd ? 1 : 0, datalen, pipe->reqs.eidx, pipe->reqs.nidx,
-             pipe->reqs.cs);
+             pipe->reqs.cs, xhci_ep_state(xhci, pipe->slotid, pipe->epid));
         klog("XHCI", "  transfer event: status=%08x control=%08x type=%d "
              "ptr=%08x%08x",
              pipe->reqs.evt.status, pipe->reqs.evt.control,

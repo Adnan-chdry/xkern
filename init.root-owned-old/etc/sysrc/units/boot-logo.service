@@ -1,5 +1,0 @@
-[Unit]
-Description=Boot splash and version banner
-Target=sysinit
-Type=oneshot
-ExecStart=true

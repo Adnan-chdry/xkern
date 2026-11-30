@@ -1,8 +1,0 @@
-[Unit]
-Description=PCI bus enumeration
-Target=sysinit
-After=smbios.service
-Perm=CON_GET_HW_MAPS
-OnFailure=rescue.service
-Type=oneshot
-ExecStart=true

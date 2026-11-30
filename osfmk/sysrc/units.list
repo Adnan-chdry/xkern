@@ -1,21 +1,21 @@
 # One unit per line. sysrc reads this from /etc/sysrc/units/units.list.
 boot-logo.service
 console.service
-# ramfs.service
-# crypto.service
-# smbios.service
-# pci.service
-# usb.service
-# storage.service
-# hid.service
-# hw-report.service
-# network.service
-# procfs.service
+ramfs.service
+crypto.service
+smbios.service
+pci.service
+usb.service
+storage.service
+hid.service
+hw-report.service
+network.service
+procfs.service
 init-app.service
-# second-app.service
-# getty.service
+second-app.service
+getty.service
 loginct.service
-# desktop.service
+desktop.service
 rescue.service
 # loginct.app is PID 2: /init starts it on console 2 after this graph completes,
 # and a successful login spawns shell.app as a child task.

@@ -16,7 +16,16 @@
 #include "paging.h"
 #include <kernel.config>
 
+/* Defined in xhci.c: returns the controller slot of a device whose
+ * enumeration failed.  Declared here in case xhci.h does not export it. */
+void xhci_release_slot(struct usb_pipe *upipe);
+
 static u32 usb_time_sigatt = USB_TIME_SIGATT;
+
+/* Timeout for a control transfer on an addressed device.  A responsive
+ * device answers a descriptor request in well under a second; the old
+ * 5.1 s value made one dead device cost ~15 s across three retries. */
+#define USB_CTRL_XFER_TIMEOUT_MS 1000
 
 /*
  * DMA pool.  Backed by pmm_alloc() frames, which the physical allocator
@@ -336,6 +345,8 @@ void usb_dma_unmap_single(struct usb_dma_map *m)
     m->bounce_va = NULL;
     m->bounce_dma = 0;
     m->bounced = 0;
+    /* A second unmap of the same map must be a no-op, not a double free. */
+    m->va = NULL;
 }
 
 void *usb_alloc(size_t size)
@@ -421,7 +432,10 @@ void usb_desc2pipe(struct usb_pipe *pipe, struct usbdevice_s *usbdev,
     pipe->ep = epdesc->bEndpointAddress & USB_ENDPOINT_NUMBER_MASK;
     pipe->devaddr = usbdev->devaddr;
     pipe->speed = usbdev->speed;
-    pipe->maxpacket = epdesc->wMaxPacketSize;
+    /* Bits 12:11 of wMaxPacketSize on HS endpoints are the extra-transaction
+     * count, not part of the packet size.  Control endpoints built by
+     * enumeration pass a plain size (<= 512), which the mask leaves intact. */
+    pipe->maxpacket = epdesc->wMaxPacketSize & 0x7ff;
     pipe->eptype = epdesc->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK;
 }
 
@@ -499,6 +513,20 @@ void usb_free_pipe(struct usbdevice_s *usbdev, struct usb_pipe *pipe)
     usb_realloc_pipe(usbdev, pipe, NULL);
 }
 
+/* Free the default pipe of a device that will NOT stay attached (failed
+ * enumeration, or no driver wants it).  On xHCI this also returns the
+ * controller slot; a device that stays attached keeps its slot, so the
+ * success path uses plain usb_free_pipe(). */
+static void usb_discard_device_pipe(struct usbdevice_s *usbdev,
+                                    struct usb_pipe *pipe)
+{
+    if (!pipe)
+        return;
+    if (usbdev->hub->cntl->type == USB_TYPE_XHCI)
+        xhci_release_slot(pipe);
+    usb_free_pipe(usbdev, pipe);
+}
+
 int usb_send_default_control(struct usb_pipe *pipe,
                              const struct usb_ctrlrequest *req, void *data)
 {
@@ -544,6 +572,10 @@ int usb_xfer_time(struct usb_pipe *pipe, int datalen)
     (void)datalen;
     if (!pipe->devaddr)
         return USB_TIME_STATUS + 100;
+    /* Control requests (descriptors, SET_CONFIGURATION) should finish in
+     * well under a second; only bulk traffic gets the long command window. */
+    if (pipe->eptype == USB_ENDPOINT_XFER_CONTROL)
+        return USB_CTRL_XFER_TIMEOUT_MS;
     return USB_TIME_COMMAND + 100;
 }
 
@@ -591,7 +623,10 @@ static int get_device_info18(struct usb_pipe *pipe,
     req.wValue = USB_DT_DEVICE << 8;
     req.wIndex = 0;
     req.wLength = sizeof(*dinfo);   /* full 18 bytes: VID/PID/iProduct */
-    return usb_get_descriptor_retry(pipe, &req, dinfo);
+    int ret = usb_get_descriptor_retry(pipe, &req, dinfo);
+    if (ret)
+        klog("USB", "get_device_info18 failed ret=%d", ret);
+    return ret;
 }
 
 static struct usb_config_descriptor *get_device_config(struct usb_pipe *pipe)
@@ -678,7 +713,8 @@ static int usb_set_address(struct usbdevice_s *usbdev)
     req.wLength = 0;
     int ret = usb_send_default_control(usbdev->defpipe, &req, NULL);
     if (ret) {
-        usb_free_pipe(usbdev, usbdev->defpipe);
+        usb_discard_device_pipe(usbdev, usbdev->defpipe);
+        usbdev->defpipe = NULL;
         return -1;
     }
 
@@ -686,9 +722,14 @@ static int usb_set_address(struct usbdevice_s *usbdev)
 
     cntl->maxaddr++;
     usbdev->devaddr = cntl->maxaddr;
-    usbdev->defpipe = usb_realloc_pipe(usbdev, usbdev->defpipe, &epdesc);
-    if (!usbdev->defpipe)
+    struct usb_pipe *np = usb_realloc_pipe(usbdev, usbdev->defpipe, &epdesc);
+    if (!np) {
+        /* Keep ownership of the old pipe so it is released, not leaked. */
+        usb_discard_device_pipe(usbdev, usbdev->defpipe);
+        usbdev->defpipe = NULL;
         return -1;
+    }
+    usbdev->defpipe = np;
     return 0;
 }
 
@@ -720,11 +761,13 @@ static int configure_usb_device(struct usbdevice_s *usbdev)
         .wMaxPacketSize = maxpacket,
         .bmAttributes = USB_ENDPOINT_XFER_CONTROL,
     };
-    usbdev->defpipe = usb_realloc_pipe(usbdev, usbdev->defpipe, &epdesc);
-    if (!usbdev->defpipe) {
+    struct usb_pipe *np = usb_realloc_pipe(usbdev, usbdev->defpipe, &epdesc);
+    if (!np) {
+        /* defpipe is left untouched so the caller can still release it. */
         klog("USB", "could not resize endpoint-zero pipe");
-        return -1;
+        return 0;
     }
+    usbdev->defpipe = np;
 
     /* full descriptor - VID/PID/iProduct for the device registry */
     struct usb_device_descriptor dd;
@@ -755,11 +798,20 @@ static int configure_usb_device(struct usbdevice_s *usbdev)
             goto fail;
         }
         if (ifd->bDescriptorType == USB_DT_INTERFACE) {
-            if (len < sizeof(*ifd) || nifaces == USB_MAX_IFACES) {
-                klog("USB", "invalid or excessive interface descriptors");
+            if (len < sizeof(*ifd)) {
+                klog("USB", "invalid interface descriptor length %d", len);
                 goto fail;
             }
-            ifaces[nifaces++] = ifd;
+            /* Alternate settings describe the same interface; attaching a
+             * driver per setting would bind one function several times.
+             * Only setting 0 (the default after SET_CONFIGURATION). */
+            if (ifd->bAlternateSetting == 0) {
+                if (nifaces == USB_MAX_IFACES) {
+                    klog("USB", "excessive interface descriptors");
+                    goto fail;
+                }
+                ifaces[nifaces++] = ifd;
+            }
         }
         p += len;
     }
@@ -780,10 +832,8 @@ static int configure_usb_device(struct usbdevice_s *usbdev)
         struct usbdevice_s sub = *usbdev;
         sub.iface = ifaces[i];
         void *next = config_end;
-        for (int j = i + 1; j < nifaces; j++) {
-            next = (void *)ifaces[j];
-            break;
-        }
+        if (i + 1 < nifaces)
+            next = (void *)ifaces[i + 1];
         sub.imax = (void *)next - (void *)ifaces[i];
 
         int type = usbdev_attach(&sub);
@@ -891,26 +941,33 @@ static void usb_hub_port_setup(struct usbdevice_s *usbdev)
         goto resetfail;
     }
     usbdev->speed = ret;
-    klog("USB", "port %d: speed=%d", port, ret);
+    klog("USB", "port %d: speed=%d", port + 1, ret);
 
     ret = usb_set_address(usbdev);
     if (ret) {
+        /* usb_set_address() already released its pipe and slot. */
         klog("USB", "port %d address assignment failed ret=%d",
              port + 1, ret);
-        hub->op->disconnect(hub, port);
         goto resetfail;
     }
-    klog("USB", "port %d: address=%d", port, usbdev->devaddr);
+    klog("USB", "port %d: address=%d", port + 1, usbdev->devaddr);
 
     int count = configure_usb_device(usbdev);
-    usb_free_pipe(usbdev, usbdev->defpipe);
-    if (count == 0) {
-        klog("USB", "port %d device configuration failed", port + 1);
-        hub->op->disconnect(hub, port);
-    } else if (count == USBDEV_ATTACH_IGNORED) {
+    if (count == USBDEV_ATTACH_IGNORED) {
         klog("USB", "port %d: no keyboard or hub interface, skipped",
              port + 1);
+        usb_discard_device_pipe(usbdev, usbdev->defpipe);
+        usbdev->defpipe = NULL;
+    } else if (count <= 0) {
+        klog("USB", "port %d device configuration failed", port + 1);
+        usb_discard_device_pipe(usbdev, usbdev->defpipe);
+        usbdev->defpipe = NULL;
+        hub->op->disconnect(hub, port);
     } else {
+        /* The device stays attached: its other endpoints share the slot,
+         * so only the default pipe object is released, not the slot. */
+        usb_free_pipe(usbdev, usbdev->defpipe);
+        usbdev->defpipe = NULL;
         hub->devcount += count;
     }
 done:
@@ -957,17 +1014,24 @@ void usb_setup(void)
 {
     klog("USB", "core setup");
     int xr = xhci_setup();
-    if (xr != 0 || usbdev_count() == 0) {
-        /* xHCI absent or found nothing - the ports may live on the
-         * companion EHCI/OHCI/UHCI controllers (firmware-owned on many
-         * boards) */
 
+    /* Companion controllers are only probed when no xHCI exists.  Probing
+     * them after a successful xHCI bring-up that merely found no working
+     * device lets ehci_setup() reroute the ports away from the controller
+     * being debugged.  Define USB_FALLBACK_COMPANIONS to restore the old
+     * "xHCI found nothing, try the others" behaviour. */
+#ifdef USB_FALLBACK_COMPANIONS
+    int try_companions = (xr != 0 || usbdev_count() == 0);
+#else
+    int try_companions = (xr != 0);
+#endif
+    if (try_companions) {
         ehci_setup();
-
         ohci_setup();
-
         uhci_setup();
-
+    } else if (usbdev_count() == 0) {
+        klog("USB", "xHCI up but no devices attached; "
+             "not probing companion controllers");
     }
 
     usbdev_dump();

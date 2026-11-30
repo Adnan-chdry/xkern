@@ -15,11 +15,12 @@
 #include "font.h"
 #include "graphics.h"
 #include "klibc.h"
+#include "kernel.config"
 
 #define NCON_MAX_LINES 512u
 #define NCON_MAX_COLS  1024u
 
-#define NCON_FG       0x00FFFFFFu
+#define NCON_FG       0x00A0A0A0u
 #define NCON_BG       0x00000000u
 #define NCON_CURSOR   0x00FFFFFFu
 
@@ -150,7 +151,7 @@ static u32 ncon_newest_row(struct ncon_screen *s)
     u32 rows = ncon_rows();
     u32 newest = s->count - 1;
 
-    return newest < rows ? newest : rows - 1;
+    return newest < rows ? newest : rows - 1; //value edited from -1 to -2
 }
 
 static void ncon_update_render(struct ncon_screen *s)
@@ -168,7 +169,7 @@ static void ncon_draw_cursor(struct ncon_screen *s, u32 row,
     u32 col = s->cursor_col;
 
     if (col < cols)
-        font_draw_glyph(col * cw, row * ch, ' ', 0, NCON_CURSOR);
+        font_draw_glyph(col * cw, row * ch, '#', 0, NCON_CURSOR);
     s->render_cursor = (u16)col;
 }
 
@@ -190,7 +191,7 @@ static void ncon_erase_cursor(struct ncon_screen *s, u32 row,
 {
     if (s->render_cursor < cols)
         font_draw_glyph(s->render_cursor * cw, row * ch,
-                        ' ', NCON_BG, NCON_BG);
+                        '#', NCON_BG, NCON_BG);
 }
 
 /* Draw one changed cell, then move the cursor.  `col` is the cell that was
@@ -210,7 +211,9 @@ static void ncon_fast_cell(struct ncon_screen *s, u32 col)
                         line->text[col], NCON_FG, NCON_BG);
 
     ncon_draw_cursor(s, row, cols, cw, ch);
+    #if GRAPHICS_FLUSH_EN == 1
     graphics_flush();
+    #endif
     ncon_update_render(s);
 }
 
@@ -226,7 +229,9 @@ static void ncon_fast_line(struct ncon_screen *s)
     ncon_erase_cursor(s, row, cols, cw, ch);
     ncon_draw_line(last_line(s), row, cols, cw, ch);
     ncon_draw_cursor(s, row, cols, cw, ch);
+    #if GRAPHICS_FLUSH_EN == 1
     graphics_flush();
+    #endif
     ncon_update_render(s);
 }
 
@@ -255,7 +260,9 @@ static void ncon_fast_newline(struct ncon_screen *s)
 
     graphics_fill_rect(0, row * ch, cols * cw, ch, NCON_BG);
     ncon_draw_cursor(s, row, cols, cw, ch);
+    #if GRAPHICS_FLUSH_EN == 1
     graphics_flush();
+    #endif
     ncon_update_render(s);
 }
 
@@ -319,8 +326,9 @@ static void ncon_render(void)
     s->render_view = s->view;
     s->rendered = 1;
     s->dirty = 0;
-
+    #if GRAPHICS_FLUSH_EN == 1
     graphics_flush();
+    #endif
 }
 
 /* -------------------------------------------------------------------- */

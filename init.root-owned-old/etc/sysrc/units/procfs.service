@@ -1,6 +1,0 @@
-[Unit]
-Description=procfs task status nodes
-Target=multi-user
-After=hw-report.service
-Type=oneshot
-ExecStart=true

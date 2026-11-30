@@ -67,7 +67,7 @@ def command_build(args):
     output.write_bytes(compile_source(source.read_text(encoding="utf-8")))
     if not (app / "config.conf").exists():
         (app / "config.conf").write_text(DEFAULT_CONFIG, encoding="utf-8")
-    print(f"built {output} ({output.stat().st_size} bytes)")
+    print(f"XCBUILD {output} ({output.stat().st_size} bytes)")
 
 
 def command_check(args):

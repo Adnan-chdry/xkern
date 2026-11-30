@@ -1,7 +1,0 @@
-[Unit]
-Description=Initram getty and scheduler boot
-Target=multi-user
-After=init-app.service second-app.service
-ConditionPerm=CON_GET_KEYBOARD
-Type=oneshot
-ExecStart=echo [sysrc] starting getty

@@ -1,9 +1,0 @@
-[Unit]
-Description=xkos desktop environment
-Target=graphical
-After=getty.service
-ConditionHardware=gui
-ConditionFile=/Applications/init.app/config.conf
-Perm=CON_RUN_APP
-Type=app
-ExecStart=app /Applications/init.app

@@ -24,7 +24,7 @@ func main() {
     std.out("type help for commands")
 
     while (1) {
-        line = std.ins("[user]~ ")
+        line = std.ins("[openx@xkern]: ")
         n = std.argc(line)
 
         if (n > 0) {

@@ -1,7 +1,0 @@
-[Unit]
-Description=XC secondary application
-Target=multi-user
-After=init-app.service
-Perm=CON_RUN_APP
-Type=app
-ExecStart=app /Applications/second.app

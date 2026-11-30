@@ -41,7 +41,7 @@ CFLAGS_COMMON = -m64 -ffreestanding -fno-pie -fno-stack-protector -Wall -Wextra 
 
 CFLAGS   = $(CFLAGS_COMMON) -std=gnu11 \
            -Wno-implicit-function-declaration -Wno-implicit-int -Wno-conflicting-types \
-           -Wno-incompatible-pointer-types -Wno-int-conversion -Os
+           -Wno-incompatible-pointer-types -Wno-int-conversion -O3
            #removed optization Os
 CXX     = g++
 # C++ kernel features: freestanding, no RTTI/exceptions (no libstdc++ runtime
@@ -296,7 +296,7 @@ usb-run-xhci: $(TARGET).iso
 usb-run-all: $(TARGET).iso
 	$(Q)echo "QEMU    $< (xHCI + keyboard + mouse + mass storage)"
 	$(Q)qemu-img create -f raw /tmp/usbtest.img 64M
-	$(Q)qemu-system-x86_64 -cpu qemu64 -cdrom build/xkern.iso -serial stdio -device qemu-xhci -vga cirrus\
+	$(Q)qemu-system-x86_64 -cpu qemu64 -cdrom $(TARGET).iso -serial stdio -device qemu-xhci -vga cirrus\
 		-device usb-kbd -device usb-mouse \
 		-drive if=none,id=d0,file=/tmp/usbtest.img,format=raw \
 		-device usb-storage,drive=d0
@@ -375,7 +375,7 @@ $(EFI_ISO): $(TARGET) $(INITRAMFS) iso/boot/grub/grub.cfg $(EFI_GRUB_PREREQ)
 run-efi: $(TARGET).iso
 	$(Q)echo "QEMU    $< (UEFI/OVMF, GRUB GOP handoff)"
 	$(Q)qemu-system-x86_64 -bios /usr/share/edk2/x64/OVMF.4m.fd \
-		-cdrom $< -no-reboot
+		-serial stdio -cdrom $< -no-reboot
 
 # ncurses configuration editor: kernel.config + sysrc/initrd options.
 kmenuconfig menuconfig:
