@@ -77,6 +77,7 @@ DRV_OBJS  = osfmk/console/vga.o osfmk/console/serial.o libkern/libkern/klog.o li
 KERN_OBJS = osfmk/kern/hw_class.o osfmk/userDEMO.o osfmk/kern/main.o osfmk/kern/version.o osfmk/kern/sh.o osfmk/kern/dinit.o osfmk/kern/panic.o \
             iokit/IOGraphicsFamily/fb.o iokit/IOGraphicsFamily/graphics.o \
             iokit/IOGraphicsFamily/i915/i915.o \
+            iokit/IOGraphicsFamily/edid/edid.o \
             iokit/IOGraphicsFamily/font9x8.o iokit/IOGraphicsFamily/font6x12.o \
             iokit/IOGraphicsFamily/font.o iokit/IOGraphicsFamily/buffer.o \
             iokit/IOGraphicsFamily/nconsole.o iokit/IOServiceFamily/io_service.o

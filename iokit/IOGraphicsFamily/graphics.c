@@ -123,6 +123,30 @@ int graphics_attach_native(const struct graphics_ops *ops)
     return 1;
 }
 
+/*
+ * Replace the inherited GOP mode with a driver-selected one (EDID preferred
+ * timing).  The software backend is reinitialised first because it owns the
+ * visible framebuffer mapping and the shadow-buffer geometry; native ops are
+ * then allowed to re-arm their scanout to the new mode.
+ */
+int graphics_set_mode(const struct graphics_mode *mode)
+{
+    if (!mode)
+        return 0;
+
+    gfx_sw_release_buffers();
+    if (!gfx_sw_init(mode))
+        return 0;
+
+    g_mode = *mode;
+    g_mode_valid = 1;
+
+    if (g_native && g_native != &gfx_sw_ops && g_native->init)
+        return g_native->init(&g_mode);
+
+    return 1;
+}
+
 int graphics_native_active(void)
 {
     return g_native != 0;

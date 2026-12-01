@@ -39,10 +39,15 @@ int font_current(void)
     return active;
 }
 
+void font_set_geometry(u32 width, u32 height)
+{
+    columns = width  / sets[active].cell_w;
+    rows    = height / sets[active].h;
+}
+
 void font_init(struct multiboot_info *mbi)
 {
-    columns = mbi->framebuffer_width  / sets[active].cell_w;
-    rows    = mbi->framebuffer_height / sets[active].h;
+    font_set_geometry(mbi->framebuffer_width, mbi->framebuffer_height);
 
     cursor_x = 0;
     cursor_y = 0;

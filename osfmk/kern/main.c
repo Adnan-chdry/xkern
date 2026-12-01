@@ -148,6 +148,16 @@ static void kernel_framebuff_init(struct multiboot_info *mbi)
     }
 }
 
+#if I915_DEBUG == 1
+/* i915-only debug boots stop here: no USB, no service manager, no getty. */
+static void i915_debug_halt(void)
+{
+    klog("i915.debug", "i915-only debug: halting after handoff");
+    for (;;)
+        asm volatile ("cli; hlt");
+}
+#endif
+
 /* ---- self-tests and hardware enumeration ------------------------------- */
 
 static void crypto_self_test(void)
@@ -207,7 +217,7 @@ static void __init(void)
 {
     devfs_init(); //start the init for devfs
 
-#if PS2_HW == 1
+#if (PS2_HW == 1) && (I915_DEBUG == 0)
     atkbd_init();
     atkbd_register_irq();
 #endif
@@ -228,6 +238,26 @@ static void __init(void)
     klog("kernel.GPU", "display backend: %s (%ux%u)",
          graphics_backend(), graphics_width(), graphics_height());
 
+#if NCONSOLE_JUMPER == 1
+    /* The EDID/i915 path may have replaced the GOP mode after nconsole was
+     * first initialised.  Rebind it so glyph geometry matches the GPU mode. */
+    if (graphics_width() != saved_mbi.framebuffer_width ||
+        graphics_height() != saved_mbi.framebuffer_height) {
+        nconsole_stop();
+        font_set_geometry(graphics_width(), graphics_height());
+        if (nconsole_init(graphics_width(), graphics_height())) {
+            nconsole_settle();
+            klog("kernel.console", "nconsole jumped to GPU mode %ux%u",
+                 graphics_width(), graphics_height());
+        }
+    }
+#endif
+
+#if I915_DEBUG == 1
+    /* Stop before any additional device/service bring-up so serial output
+     * only contains memory, PCI, and i915 handoff diagnostics. */
+    i915_debug_halt();
+#else
 #if USB_HW == 1
     if (litter_usb_enabled())
         usb_setup(); /* requires pci_scan() */
@@ -271,7 +301,10 @@ static void __init(void)
 
     /* sysrc is created as PID 1 here and never returns: sched_boot() takes
      * over.  /init is PID 2 and stays paused until sysrc finishes. */
+    if(!litter_has("noinit"))
     initram_getty_init(ramfs_get());
+    else klog("litter","init skipped because of -noinit flag");
+#endif /* I915_DEBUG == 0 */
 }
 
 /* ---- kernel entry ------------------------------------------------------ */

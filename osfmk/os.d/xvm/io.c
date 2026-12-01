@@ -65,7 +65,7 @@ int xvm_io_in_pass(const char *prompt, char *buf, u32 cap)
 {
 	int ret;
 
-	loginct_set_echo(0);
+	loginct_set_echo(1); //value has changed from 0 to 1 
 	ret = xvm_io_in_line(prompt, buf, cap);
 	klibc.printf("\n");
 	loginct_set_echo(1);

@@ -14,6 +14,7 @@
 #include "boot.h"
 #include "loginct.h"
 #include <kernel.config>
+#include <printf.h>
 
 #define ATKBD_TIMEOUT_MS 10000
 
@@ -103,7 +104,6 @@ static void kbd_echo(char c)
 {
     if (!loginct_echo_enabled())
         return;
-
     /* Shared console policy pins echo to the interactive console, handles
      * backspace erase and mirrors CRLF to serial. */
     console_echo_putc(c);

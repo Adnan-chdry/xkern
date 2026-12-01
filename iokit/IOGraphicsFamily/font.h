@@ -20,6 +20,7 @@ void font_select(int set);
 int  font_current(void);
 
 void font_init(struct multiboot_info *mbi);
+void font_set_geometry(u32 width, u32 height);
 
 void font_putc(char c);
 void font_puts(const char *s);

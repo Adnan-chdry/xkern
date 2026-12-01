@@ -53,6 +53,7 @@ REQUIRED_HEADERS=(
     "iokit/IOGraphicsFamily/fb.h"
     "iokit/IOGraphicsFamily/font.h"
     "iokit/IOGraphicsFamily/graphics.h"
+    "iokit/IOGraphicsFamily/edid/edid.h"
     "iokit/IOGraphicsFamily/i915/i915.h"
     "iokit/IOGraphicsFamily/nconsole.h"
 

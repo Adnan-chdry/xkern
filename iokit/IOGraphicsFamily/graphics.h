@@ -51,6 +51,7 @@ struct graphics_ops {
 /* Software Multiboot-framebuffer backend.  Native drivers may delegate
  * their draw hooks to this table while owning the scanout hardware. */
 extern const struct graphics_ops gfx_sw_ops;
+int  gfx_sw_init(const struct graphics_mode *mode);
 void gfx_sw_release_buffers(void);
 
 /* Boot integration.  early runs before PMM/paging are usable; late runs
@@ -64,6 +65,8 @@ int graphics_init_late(const struct multiboot_info *mbi);
  * ops->init() is the mode inherited from GOP/VBE, so a handoff never changes
  * geometry underneath LVGL. */
 int graphics_attach_native(const struct graphics_ops *ops);
+/* Switch the inherited handoff mode (used by EDID-driven i915 modeset). */
+int graphics_set_mode(const struct graphics_mode *mode);
 int graphics_native_active(void);
 const char *graphics_backend(void);
 const struct graphics_mode *graphics_mode(void);
